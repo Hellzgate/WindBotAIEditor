@@ -19,15 +19,26 @@
             <sys:Double x:Key="RowHeight">30</sys:Double>
             <sys:Double x:Key="HeaderHeight">32</sys:Double>
             <sys:Double x:Key="RadiusS">4</sys:Double>
+
+            <!-- ===== 폰트 (설치된 것 중 가장 좋은 것부터, 마지막은 항상 존재) ===== -->
+            <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI, Pretendard, Malgun Gothic</FontFamily>
+            <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Courier New</FontFamily>
             
             <!-- ===== 공통 스타일 (테마 브러시 사용) ===== -->
             <Style TargetType="Window">
                 <Setter Property="Background" Value="{DynamicResource WindowBg}"/>
                 <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+                <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+                <!-- 숫자(카드ID·수치·턴)를 고정폭 정렬로 -->
+                <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+                <Setter Property="UseLayoutRounding" Value="True"/>
+                <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
+                <Setter Property="SnapsToDevicePixels" Value="True"/>
             </Style>
 
             <Style TargetType="TextBlock">
                 <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
+                <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
             </Style>
 
             <Style TargetType="Label">
@@ -412,6 +423,14 @@
                 <Setter Property="AlternationCount" Value="2"/>
                 <Setter Property="ColumnHeaderHeight" Value="32"/>
                 <Setter Property="MinColumnWidth" Value="40"/>
+                <!-- 대량 행(카드 2만+) 스크롤 성능: 컨테이너 재활용 + 지연 스크롤 -->
+                <Setter Property="EnableRowVirtualization" Value="True"/>
+                <Setter Property="EnableColumnVirtualization" Value="True"/>
+                <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+                <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+                <Setter Property="VirtualizingPanel.IsVirtualizingWhenGrouping" Value="True"/>
+                <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+                <Setter Property="ScrollViewer.IsDeferredScrollingEnabled" Value="True"/>
                 <Setter Property="Background" Value="{DynamicResource InputBg}"/>
                 <Setter Property="Foreground" Value="{DynamicResource TextFg}"/>
                 <Setter Property="RowBackground" Value="{DynamicResource PanelBg}"/>
