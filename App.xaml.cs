@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.IO;
 using System.Text.Json;
@@ -602,7 +602,7 @@ public partial class App : Application
     {
         try
         {
-            string? target = null, edoproOpt = null;
+            string? target = null, edoproOpt = null, deckOpt = null;
             var convert = false;
             var limit = 20;
             for (var i = 1; i < args.Length; i++)
@@ -611,11 +611,12 @@ public partial class App : Application
                 if (string.Equals(a, "--convert", StringComparison.OrdinalIgnoreCase)) { convert = true; continue; }
                 if (string.Equals(a, "--edopro", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { edoproOpt = args[++i]; continue; }
                 if (string.Equals(a, "--limit", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { int.TryParse(args[++i], out limit); continue; }
+                if (string.Equals(a, "--deck", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { deckOpt = args[++i]; continue; }
                 target ??= a;
             }
             if (string.IsNullOrWhiteSpace(target))
             {
-                Console.Error.WriteLine("사용: --prerelease <EDOPro폴더|rules.json|*.ydk> [--convert] [--edopro <폴더>] [--limit N]");
+                Console.Error.WriteLine("사용: --prerelease <EDOPro폴더|rules.json|*.ydk> [--convert] [--edopro <폴더>] [--deck <*.ydk>] [--limit N]");
                 return 2;
             }
 
@@ -669,7 +670,10 @@ public partial class App : Application
                 var ids = PreReleaseConverter.DeckIds(text);
                 Console.WriteLine("DECK " + Path.GetFileName(path) + " ids=" + ids.Count +
                                   " counts=" + FormatCounts(text));
-                return CheckIds(ids, catalog, convert, path, text, null);
+                var nameMap = PreReleaseConverter.OrphanNameMap(text);
+                var deckNames = PreReleaseConverter.DeckNames(text);
+                PrintOrphanMap(nameMap, deckNames);
+                return CheckIds(ids, catalog, convert, path, text, null, nameMap, deckNames);
             }
 
             // 3) 규칙 프로필(.json) 검사 (+ 같은 엔진의 덱)
@@ -679,17 +683,20 @@ public partial class App : Application
                 if (profile == null) { Console.Error.WriteLine("JSON 파싱 실패: " + path); return 6; }
                 RuleMigration.Normalize(profile);
 
-                var deckPath = FindDeckFor(edopro!, profile.Engine);
+                var deckPath = !string.IsNullOrWhiteSpace(deckOpt) ? deckOpt : FindDeckFor(edopro!, profile.Engine);
                 var deckText = deckPath != null && File.Exists(deckPath) ? File.ReadAllText(deckPath) : null;
                 Console.WriteLine("PROFILE " + Path.GetFileName(path) + " engine=" + profile.Engine +
                                   " actions=" + profile.Actions.Count + " choices=" + profile.Choices.Count +
                                   " forbids=" + profile.Forbids.Count + " triggers=" + (profile.Triggers.Count + profile.OppTriggers.Count) +
                                   " routes=" + profile.Routes.Count + "/" + profile.RoutesSecond.Count);
                 Console.WriteLine("DECKFILE " + (deckText == null ? "(없음)" : deckPath!));
+                var nameMap = PreReleaseConverter.OrphanNameMap(deckText);
+                var deckNames = PreReleaseConverter.DeckNames(deckText);
+                PrintOrphanMap(nameMap, deckNames);
                 var ids = PreReleaseConverter.CollectIds(profile);
                 if (deckText != null) ids.AddRange(PreReleaseConverter.DeckIds(deckText));
                 var distinct = ids.Distinct().OrderBy(x => x).ToList();
-                return CheckIds(distinct, catalog, convert, path, deckText, profile);
+                return CheckIds(distinct, catalog, convert, path, deckText, profile, nameMap, deckNames);
             }
 
             Console.Error.WriteLine("지원하지 않는 대상: " + path + " (EDOPro 폴더 / rules.json / *.ydk)");
@@ -740,10 +747,25 @@ public partial class App : Application
         return CardDatabase.Instance.NameOf(id);
     }
 
+    /// <summary>2026-11-29: 9자리 orphan ID 의 이름 매칭 결과 출력</summary>
+    private static void PrintOrphanMap(IReadOnlyDictionary<int, int> map, IReadOnlyDictionary<int, string>? names)
+    {
+        if (map.Count == 0) return;
+        Console.WriteLine("ORPHAN " + map.Count + "종 (덱 주석 이름 → 정규 ID)");
+        foreach (var kv in map.OrderBy(k => k.Key))
+        {
+            var nm = names != null && names.TryGetValue(kv.Key, out var s) ? s : NameOfCard(kv.Key);
+            Console.WriteLine("  " + kv.Key + " → " + kv.Value + "   (" + nm + ")");
+        }
+    }
+
     /// <summary>ID 목록의 프리릴리즈 여부를 출력하고 요약한다. --convert 면 변환 미리보기(파일 쓰기 없음).</summary>
     private static int CheckIds(List<int> ids, PreReleaseCatalog catalog, bool convert,
-                                string target, string? deckText, AiProfile? profile)
+                                string target, string? deckText, AiProfile? profile,
+                                IReadOnlyDictionary<int, int>? nameMap = null,
+                                IReadOnlyDictionary<int, string>? names = null)
     {
+        var lookup = PreReleaseConverter.Compose(catalog.OfficialId, nameMap);
         Console.WriteLine("CHECK ids=" + ids.Count);
         var pre = new List<int>();
         var convertible = new List<int>();
@@ -755,13 +777,21 @@ public partial class App : Application
                 pre.Add(id);
                 if (state == ReleaseState.PreReleaseConvertible) convertible.Add(id);
             }
+            else if (state == ReleaseState.Unknown && nameMap != null && nameMap.ContainsKey(id))
+            {
+                // 덱 주석 이름으로 정규 카드를 찾은 9자리 orphan ID
+                pre.Add(id);
+                convertible.Add(id);
+                Console.WriteLine("  " + id + "  이름 매칭 → " + lookup(id) + "  (" + (names != null && names.TryGetValue(id, out var nn) ? nn : NameOfCard(id)) + ")");
+                continue;
+            }
             if (state == ReleaseState.Official && ids.Count > 60) continue;   // 목록이 길면 정규는 요약만
             Console.WriteLine("  " + id + "  " + catalog.Describe(id));
         }
 
         Console.WriteLine("PRE " + pre.Count + " (변환 가능 " + convertible.Count + ")");
         foreach (var id in convertible)
-            Console.WriteLine("  변환가능 " + id + " → " + catalog.OfficialId(id) + "   (" + NameOfCard(id) + ")");
+            Console.WriteLine("  변환가능 " + id + " → " + lookup(id) + "   (" + (names != null && names.TryGetValue(id, out var sn) ? sn : NameOfCard(id)) + ")");
 
         if (convert)
         {
@@ -775,7 +805,7 @@ public partial class App : Application
             else if (deckText != null)
             {
                 var changes = new List<PreIdChange>();
-                PreReleaseConverter.ConvertDeck(deckText, catalog.OfficialId, changes);
+                PreReleaseConverter.ConvertDeck(deckText, lookup, changes, nameMap == null ? null : new HashSet<int>(nameMap.Keys));
                 foreach (var c in changes) Console.WriteLine("  " + c.Display);
                 Console.WriteLine("SUMMARY 덱 " + changes.Count + "장");
             }
@@ -1070,6 +1100,9 @@ public partial class App : Application
         }
     }
 }
+
+
+
 
 
 

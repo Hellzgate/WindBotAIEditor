@@ -266,6 +266,47 @@ namespace WindBotAIEditor.Services
         }
 
         /// <summary>
+        /// 2026-11-29: 카드 ID 가 바뀌면(프리릴리즈 → 정규) 관측된 <b>효과번호 후보</b>도 따라 옮긴다.
+        /// 효과번호 = <c>(카드ID &lt;&lt; 20) | n</c> 이므로 상위 비트만 새 ID 로 바꾸고 라벨은 다시 읽는다.
+        /// </summary>
+        public int RemapCardIds(IReadOnlyDictionary<int, int> map)
+        {
+            if (map == null || map.Count == 0 || _map.Count == 0) return 0;
+            var moved = 0;
+            var rebuilt = new Dictionary<long, string>();
+            foreach (var kv in _map)
+            {
+                var oldId = (int)(kv.Key >> 20);
+                if (!map.TryGetValue(oldId, out var newId) || newId <= 0)
+                {
+                    rebuilt[kv.Key] = kv.Value;
+                    continue;
+                }
+                var n = (int)(kv.Key & 0xFFFFF);
+                var newValue = ((long)newId << 20) | (long)n;
+                var label = kv.Value;
+                try
+                {
+                    var text = CardDatabase.Instance.EffectText(newId, n);
+                    if (!string.IsNullOrWhiteSpace(text)) label = "#" + n + "  " + text;
+                }
+                catch { }
+                rebuilt[newValue] = label;
+                moved++;
+            }
+
+            if (moved > 0)
+            {
+                _map.Clear();
+                foreach (var kv in rebuilt) _map[kv.Key] = kv.Value;
+                Items.Clear();
+                Rebuild();
+                SaveCache();
+            }
+            return moved;
+        }
+
+        /// <summary>
         /// 2026-11-01: 라벨을 비우고 다시 만들 준비 — 카드 DB 가 열린 뒤(효과 텍스트를 읽을 수 있을 때) 호출한다.
         /// </summary>
         public void ResetLabels()

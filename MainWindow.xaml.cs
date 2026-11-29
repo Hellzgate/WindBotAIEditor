@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -797,7 +797,18 @@ namespace WindBotAIEditor
                 }
 
                 // 3) 메모리 모델 변환 (+ 여기서 만든 프로필을 그대로 저장)
-                var changed = PreReleaseConverter.Apply(profile);
+                var changed = PreReleaseConverter.Apply(profile, plan.Lookup, out var descChanged);
+
+                // 3-1) 관측된 효과번호(옵션desc) 후보도 새 카드 ID 로 옮긴다 (2026-11-29)
+                try
+                {
+                    var pairs = new Dictionary<int, int>();
+                    foreach (var c in plan.Changes)
+                        if (!pairs.ContainsKey(c.From)) pairs[c.From] = c.To;
+                    var movedDesc = EffectDescCatalog.Instance.RemapCardIds(pairs);
+                    if (movedDesc > 0) Status("효과번호 후보 " + movedDesc + "개 · 규칙 효과번호 " + descChanged + "개 재계산");
+                }
+                catch { }
 
                 if (!string.IsNullOrEmpty(rulesPath))
                 {
@@ -4448,6 +4459,7 @@ namespace WindBotAIEditor
         }
     }
 }
+
 
 
 

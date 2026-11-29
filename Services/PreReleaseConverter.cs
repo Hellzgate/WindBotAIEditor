@@ -23,11 +23,15 @@ namespace WindBotAIEditor.Services
         /// <summary>덱(.ydk) 변경인지</summary>
         public bool InDeck { get; set; }
 
+        /// <summary>9자리 미등록 ID 를 **이름**으로 맞춰 변환한 건인지 (2026-11-29)</summary>
+        public bool ByName { get; set; }
+
         public string Target => InDeck ? "덱 파일" : "규칙";
 
         /// <summary>미리보기 한 줄 — <c>101104012 → 92586237 (Bujin Mahitotsu)   · ① 행동 #3 · 카드</c></summary>
         public string Display => From + " → " + To +
                                  (Name.Length > 0 ? "  (" + Name + ")" : "") +
+                                 (ByName ? "  [이름 매칭]" : "") +
                                  "   · " + Where;
     }
 
@@ -38,6 +42,15 @@ namespace WindBotAIEditor.Services
 
         /// <summary>덱 변환이 있었으면 새 .ydk 텍스트, 없으면 null</summary>
         public string? NewDeckText { get; set; }
+
+        /// <summary>이 계획이 쓴 변환 함수 (적용할 때 같은 매핑을 써야 한다)</summary>
+        public Func<int, int>? Lookup { get; set; }
+
+        /// <summary>이름 매칭으로 추가된 9자리 orphan ID 수</summary>
+        public int NameMatchedCount { get; set; }
+
+        /// <summary>효과번호(EffectDesc/OptionDesc) 재계산 건수</summary>
+        public int DescRemapCount { get; set; }
 
         /// <summary>규칙에서 변환되는 ID 종류 수</summary>
         public int RuleIdCount => Changes.Where(c => !c.InDeck).Select(c => c.From).Distinct().Count();
@@ -51,7 +64,9 @@ namespace WindBotAIEditor.Services
         public bool IsEmpty => Changes.Count == 0;
 
         public string Summary => "규칙 " + RuleIdCount + "종/" + RuleChangeCount + "곳" +
-                                 (DeckChangeCount > 0 ? " · 덱 " + DeckChangeCount + "장" : "");
+                                 (DeckChangeCount > 0 ? " · 덱 " + DeckChangeCount + "장" : "") +
+                                 (NameMatchedCount > 0 ? " · 이름 매칭 " + NameMatchedCount + "종" : "") +
+                                 (DescRemapCount > 0 ? " · 효과번호 " + DescRemapCount + "개" : "");
     }
 
     /// <summary>
@@ -94,6 +109,10 @@ namespace WindBotAIEditor.Services
         {
             "ExcludeCards",             // ChoiceRule — 선택 후보 제외
             "FreePlaySetSpellExclude",  // AiProfile — 자유 플레이 세트 제외
+            "ThemeExceptionCards",      // ③ 금지 — 조건부 금지 예외 카드 (2026-11-29 추가)
+            "FreePlayTributeGuardExcept", // ⚙ 자유 플레이 제물 여력 가드 예외
+            "DestructibleImmuneCards",  // ⚙ 파괴 내성 커스텀 목록
+            "EffectImmuneCards",        // ⚙ 효과 내성 커스텀 목록
         };
 
         /// <summary>
@@ -147,14 +166,166 @@ namespace WindBotAIEditor.Services
         // ---------- 계획 ----------
 
         /// <summary>
-        /// 변환 계획을 만든다 (파일 쓰기 없음).
-        /// <paramref name="map"/> 를 주면 그 매핑을 쓴다 (없으면 <see cref="PreReleaseCatalog.OfficialId"/>).
+        /// 덱(.ydk)의 <c># 카드 이름</c> 주석으로 만든 ID→이름 표.
+        /// 주석이 ID 바로 위에 있는 표준 형식만 읽는다(섹션/마커 줄은 무시).
+        /// </summary>
+        public static Dictionary<int, string> DeckNames(string? deckText)
+        {
+            var map = new Dictionary<int, string>();
+            if (string.IsNullOrEmpty(deckText)) return map;
+
+            string? comment = null;
+            foreach (var line in SplitLines(deckText!))
+            {
+                var t = line.Text.Trim();
+                if (t.Length == 0) continue;
+                if (t.StartsWith("#") || t.StartsWith("!"))
+                {
+                    var c = t.TrimStart('#', '!').Trim();
+                    if (c.Length == 0) { comment = null; continue; }
+                    if (string.Equals(c, "main", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(c, "extra", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(c, "side", StringComparison.OrdinalIgnoreCase) ||
+                        c.StartsWith("created", StringComparison.OrdinalIgnoreCase))
+                    {
+                        comment = null;
+                        continue;
+                    }
+                    comment = c;
+                    continue;
+                }
+                if (TryCardId(t, out var id) && id > 0)
+                {
+                    if (comment != null && !map.ContainsKey(id)) map[id] = comment;
+                    comment = null;
+                }
+            }
+            return map;
+        }
+
+        /// <summary>
+        /// 2026-11-29: **9자리 orphan ID**(어느 cdb 에도 없는 옛 pre/커스텀 ID)를 덱 주석 이름으로 찾아
+        /// 같은 이름의 정규 카드 ID 로 맞춘다. 덱에 이름이 없으면 규칙만으로는 알 수 없으므로 빈 표가 된다.
+        /// </summary>
+        public static Dictionary<int, int> OrphanNameMap(string? deckText)
+        {
+            var result = new Dictionary<int, int>();
+            var names = DeckNames(deckText);
+            if (names.Count == 0) return result;
+
+            var catalog = PreReleaseCatalog.Instance;
+            var db = CardDatabase.Instance;
+            foreach (var kv in names)
+            {
+                var id = kv.Key;
+                if (catalog.StateOf(id) != ReleaseState.Unknown) continue;   // 정규/프리릴리즈로 이미 아는 카드
+                var info = db.Info(id);
+                if (info != null) continue;                                  // 카드 DB 에 있는 정상 ID
+                var official = db.FindIdByName(kv.Value);
+                if (official > 0 && official != id) result[id] = official;
+            }
+            return result;
+        }
+
+        /// <summary>기본 매핑 + 이름 매칭 매핑을 합친 변환 함수</summary>
+        public static Func<int, int> Compose(Func<int, int> primary, IReadOnlyDictionary<int, int>? fallback)
+        {
+            if (fallback == null || fallback.Count == 0) return primary;
+            return id =>
+            {
+                var v = primary(id);
+                if (v > 0) return v;
+                return fallback.TryGetValue(id, out var f) ? f : 0;
+            };
+        }
+
+        /// <summary>
+        /// 2026-11-29: <b>효과번호(desc)</b> 재계산 — <c>EffectDesc</c>/<c>OptionDesc</c> 는 카드 ID 가 아니라
+        /// <c>(카드ID &lt;&lt; 20) | n</c> 이다. 변환된 카드의 번호면 상위 비트만 새 카드 ID 로 바꾼다.
+        /// (카드 ID 로 착각해 통째로 바꾸지 않는다 — 상위 비트가 변환표에 있을 때만)
+        /// </summary>
+        public static int RemapDescs(AiProfile profile, Func<int, int> map, List<string>? log = null, bool apply = true)
+        {
+            var changed = 0;
+            WalkLongs(profile, (node, prop, path) =>
+            {
+                long value;
+                try { value = Convert.ToInt64(prop.GetValue(node)); } catch { return; }
+                if (value <= 0) return;
+                var cardId = (int)(value >> 20);
+                if (cardId <= 0) return;
+                var newId = map(cardId);
+                if (newId <= 0 || newId == cardId) return;
+                var n = value & 0xFFFFF;
+                var next = ((long)newId << 20) | n;
+                if (prop.SetMethod == null || !prop.SetMethod.IsPublic) return;
+                try
+                {
+                    prop.SetValue(node, next);
+                    changed++;
+                    log?.Add(value + " → " + next + "  (" + path + ")");
+                }
+                catch { }
+            });
+            return changed;
+        }
+
+        /// <summary>EffectDesc/OptionDesc(long) 만 방문한다.</summary>
+        private static void WalkLongs(object? obj, Action<object, PropertyInfo, string> visit)
+        {
+            Walk(obj, "", new HashSet<object>(ReferenceEqualityComparer.Instance));
+
+            void Walk(object? node, string path, HashSet<object> visited)
+            {
+                if (node == null) return;
+                var type = node.GetType();
+                if (IsScalar(type)) return;
+                if (!type.IsValueType && !visited.Add(node)) return;
+
+                foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (prop.GetIndexParameters().Length > 0 || !prop.CanRead) continue;
+                    if (prop.GetCustomAttribute<JsonIgnoreAttribute>() != null) continue;
+                    var pt = prop.PropertyType;
+                    var childPath = path.Length == 0 ? prop.Name : path + " · " + prop.Name;
+
+                    if (pt == typeof(long) || pt == typeof(long?))
+                    {
+                        if (prop.Name == "OptionDesc" || prop.Name == "EffectDesc") visit(node, prop, childPath);
+                        continue;
+                    }
+                    if (pt == typeof(int) || pt == typeof(int?) || pt == typeof(string)) continue;
+
+                    object? value;
+                    try { value = prop.GetValue(node); } catch { continue; }
+                    if (value is string) continue;
+                    if (value is System.Collections.IEnumerable seq)
+                    {
+                        var i = 0;
+                        foreach (var item in seq)
+                        {
+                            Walk(item, value is System.Collections.IList ? childPath + " #" + (i + 1) : childPath, visited);
+                            i++;
+                        }
+                        continue;
+                    }
+                    Walk(value, childPath, visited);
+                }
+            }
+        }
+
+        /// <summary>
+        /// <paramref name="map"/> 를 주면 그 매핑을 쓴다 (없으면 카탈로그 + 덱 주석 이름 매칭).
         /// </summary>
         public static PreConvertPlan Build(AiProfile profile, string? deckText, Func<int, int>? map = null)
         {
             var catalog = PreReleaseCatalog.Instance;
-            var lookup = map ?? catalog.OfficialId;
-            var plan = new PreConvertPlan();
+            var orphan = map == null ? OrphanNameMap(deckText) : new Dictionary<int, int>();
+            var lookup = map ?? Compose(catalog.OfficialId, orphan);
+            var byName = new HashSet<int>(orphan.Keys);
+            var plan = new PreConvertPlan { Lookup = lookup, NameMatchedCount = orphan.Count };
+            plan.DescRemapCount = RemapDescs(profile, lookup, null, false);
+
 
             WalkCardFields(profile, (target, prop, path, list, index) =>
             {
@@ -173,6 +344,7 @@ namespace WindBotAIEditor.Services
                             Name = NameOf(from, to),
                             Where = path + "[" + i + "]",
                             InDeck = false,
+                            ByName = byName.Contains(from),
                         });
                     }
                 }
@@ -187,13 +359,14 @@ namespace WindBotAIEditor.Services
                         Name = NameOf(from, to),
                         Where = path,
                         InDeck = false,
+                        ByName = byName.Contains(from),
                     });
                 }
             });
 
             if (!string.IsNullOrEmpty(deckText))
             {
-                var newText = ConvertDeck(deckText!, lookup, plan.Changes);
+                var newText = ConvertDeck(deckText!, lookup, plan.Changes, byName);
                 if (!string.Equals(newText, deckText, StringComparison.Ordinal)) plan.NewDeckText = newText;
             }
             return plan;
@@ -201,6 +374,10 @@ namespace WindBotAIEditor.Services
 
         /// <summary>계획을 실제 모델에 적용한다 (저장/파일 쓰기는 호출자 몫). 반환 = 바뀐 자리 수</summary>
         public static int Apply(AiProfile profile, Func<int, int>? map = null)
+            => Apply(profile, map, out _);
+
+        /// <summary>계획을 실제 모델에 적용한다. <paramref name="descChanged"/> = 효과번호 재계산 건수</summary>
+        public static int Apply(AiProfile profile, Func<int, int>? map, out int descChanged)
         {
             var lookup = map ?? PreReleaseCatalog.Instance.OfficialId;
             var changed = 0;
@@ -237,11 +414,12 @@ namespace WindBotAIEditor.Services
                 try { prop.SetValue(target, newId); changed++; } catch { }
             });
 
+            descChanged = RemapDescs(profile, lookup);
             return changed;
         }
 
         /// <summary>ydk 텍스트의 카드 ID 를 바꾼다 (섹션/개행/주석 보존). 변경 내역을 <paramref name="changes"/> 에 추가.</summary>
-        public static string ConvertDeck(string deckText, Func<int, int> map, List<PreIdChange>? changes)
+        public static string ConvertDeck(string deckText, Func<int, int> map, List<PreIdChange>? changes, HashSet<int>? byName = null)
         {
             var lines = SplitLines(deckText);
             var section = "#main";
@@ -285,6 +463,7 @@ namespace WindBotAIEditor.Services
                         Name = NameOf(id, to),
                         Where = "덱 " + section + " " + counter + "번째",
                         InDeck = true,
+                        ByName = byName != null && byName.Contains(id),
                     });
                 }
                 else sb.Append(text).Append(line.Ending);
@@ -426,3 +605,7 @@ namespace WindBotAIEditor.Services
         };
     }
 }
+
+
+
+

@@ -19,6 +19,9 @@ namespace WindBotAIEditor
             TxtSummary.Text = plan.Summary + " · 총 " + plan.Changes.Count + "건";
 
             TxtInfo.Text = "같은 이름의 정규 카드가 있는 프리릴리즈 ID 를 바꿉니다. " +
+                           (plan.NameMatchedCount > 0
+                               ? "9자리 미등록 ID " + plan.NameMatchedCount + "종은 덱 주석의 이름으로 정규 카드를 찾아 바꿉니다. "
+                               : "") +
                            "적용하면 규칙 JSON 과 덱 파일(.ydk)을 .bak-<시각> 으로 백업한 뒤 덮어씁니다.";
 
             var warn = "";

@@ -83,18 +83,35 @@ namespace WindBotAIEditor
             var probe = 0;
             if (CardDatabase.Instance.IsOpen)
             {
-                var list = EffectDescCatalog.BuildChoices(100458025, 0);
-                probe = list.Count;
-                var hit = false;
-                foreach (var it in list)
-                    if (it.Value == 105337874022402L && it.Label.IndexOf("#2", System.StringComparison.Ordinal) >= 0) hit = true;
-                if (!hit) problems.Add("b52: 100458025 의 옵션desc 후보에 #2(105337874022402) 가 없습니다 (n=" + list.Count + ")");
+                // 2026-11-29: 카드 ID 가 바뀌면(프리릴리즈 변환) 관측 후보도 새 ID 로 옮겨지므로
+                //  고정 ID 대신 **지금 관측이 있는 카드**를 골라 검사한다.
+                var sampleCard = 0;
+                long sampleValue = 0;
+                foreach (var it in EffectDescCatalog.Instance.Items)
+                {
+                    if (it.Value <= 0) continue;
+                    sampleCard = (int)(it.Value >> 20);
+                    sampleValue = it.Value;
+                    if (sampleCard > 0) break;
+                }
 
-                // 목록에 없는 값도 후보에 남아야 선택이 빈칸으로 보이지 않는다
-                var added = false;
-                foreach (var it in EffectDescCatalog.BuildChoices(100458025, 123456789L))
-                    if (it.Value == 123456789L && it.Label.IndexOf("[규칙 값]", System.StringComparison.Ordinal) >= 0) added = true;
-                if (!added) problems.Add("b52: 목록에 없는 옵션desc 값이 후보에 추가되지 않습니다");
+                if (sampleCard > 0)
+                {
+                    var list = EffectDescCatalog.BuildChoices(sampleCard, 0);
+                    probe = list.Count;
+                    var hit = false;
+                    foreach (var it in list)
+                        if (it.Value == sampleValue && it.Label.StartsWith("#", System.StringComparison.Ordinal)) hit = true;
+                    if (!hit)
+                        problems.Add("b52: " + sampleCard + " 의 옵션desc 후보에 " + sampleValue + " 가 없습니다 (n=" + list.Count + ")");
+
+                    // 목록에 없는 값도 후보에 남아야 선택이 빈칸으로 보이지 않는다
+                    var added = false;
+                    foreach (var it in EffectDescCatalog.BuildChoices(sampleCard, 123456789L))
+                        if (it.Value == 123456789L && it.Label.IndexOf("[규칙 값]", System.StringComparison.Ordinal) >= 0) added = true;
+                    if (!added) problems.Add("b52: 목록에 없는 옵션desc 값이 후보에 추가되지 않습니다");
+                }
+                else System.Console.Error.WriteLine("b52 관측 후보 없음 — 카드별 검사는 건너뜀");
             }
 
             // 그리드 컬럼이 콤보(SelectedValue=OptionDesc / OptionIndex)인지
