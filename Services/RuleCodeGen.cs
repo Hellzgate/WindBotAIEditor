@@ -380,8 +380,8 @@ namespace WindBotAIEditor.Services
             }
 
             // ---- 이 엔진 전용 대사 ----
-            // ---- B-27: 결정 로그 (debugEffectLog ON 일 때만) — 콘솔 + 파일 ----
-            if (p.DebugEffectLog)
+            // ---- B-27: 결정 로그 헬퍼 — debugEffectLog OFF 여도 **항상 생성**한다.
+            //   (일부 금지 코드가 무조건 LogForbid/LogLine 을 호출하므로, 메서드가 없으면 컴파일 실패)
             {
                 sb.AppendLine();
                 sb.AppendLine("        // B-27: 결정 로그 — 콘솔 + %LOCALAPPDATA%\\WindBotAIEditor\\duel-log.txt (30MB 넘으면 .old 로 백업)");
@@ -391,6 +391,8 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("        private static readonly object _logLock = new object();");
                 sb.AppendLine("        // 2026-11-01: 로그 경로/상태 — 경로는 1회만 확정하고, 실패가 누적되면 파일 로그를 끈다(예외 폭주 방지)");
                 sb.AppendLine("        private static string _logPath;");
+                sb.AppendLine("        // 2026-12-03: 줄마다 파일을 열고 닫으면 NAS/Mono 에서 초당 수백 줄에 수 초가 걸린다 → writer 캐시");
+                sb.AppendLine("        private static System.IO.StreamWriter _logWriter;");
                 sb.AppendLine("        private static bool _logOff;");
                 sb.AppendLine("        private static int _logFail;");
                 sb.AppendLine("        // 2026-10-30: 판정 시점 상태 — 조건(턴/페이즈/체인) 검증용");
@@ -420,20 +422,25 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("            {");
                 sb.AppendLine("                try");
                 sb.AppendLine("                {");
-                sb.AppendLine("                System.IO.FileInfo fi = new System.IO.FileInfo(path);");
                 sb.AppendLine("                bool win = Environment.OSVersion.Platform == PlatformID.Win32NT;");
-                sb.AppendLine("                if (fi.Exists && fi.Length > 31457280)   // 2026-11-01: 8MB → 30MB");
+                sb.AppendLine("                // 30MB 회전 — 열린 writer 를 닫고 보관/삭제한 뒤 다시 연다");
+                sb.AppendLine("                if (_logWriter != null && _logWriter.BaseStream.Length > 31457280)");
                 sb.AppendLine("                {");
-                sb.AppendLine("                    if (win) ArchiveLog(dir, path, DateTime.Now.ToString(\"yyyyMMdd-HHmmss\"));   // 30MB 넘으면 시각 파일로 보관");
-                sb.AppendLine("                    else System.IO.File.Delete(path);                                              // Android: 기존 동작 유지");
+                sb.AppendLine("                    try { _logWriter.Dispose(); } catch { }");
+                sb.AppendLine("                    _logWriter = null;");
+                sb.AppendLine("                    if (win) ArchiveLog(dir, path, DateTime.Now.ToString(\"yyyyMMdd-HHmmss\"));");
+                sb.AppendLine("                    else { try { System.IO.File.Delete(path); } catch { } }");
                 sb.AppendLine("                }");
-                sb.AppendLine("                // 2026-11-01: 날짜가 바뀌면 하루치 보관 + 7일 지난 보관본 삭제 (하루 1회만 확인)");
-                sb.AppendLine("                if (win) MaintainLogDaily(dir, path);");
-                sb.AppendLine("                using (System.IO.StreamWriter w = System.IO.File.AppendText(path))");
-                sb.AppendLine("                    w.WriteLine(DateTime.Now.ToString(\"HH:mm:ss\") + \" \" + msg);");
+                sb.AppendLine("                if (_logWriter == null)");
+                sb.AppendLine("                {");
+                sb.AppendLine("                    if (win) MaintainLogDaily(dir, path);");
+                sb.AppendLine("                    _logWriter = new System.IO.StreamWriter(path, true);");
+                sb.AppendLine("                    _logWriter.AutoFlush = true;");
+                sb.AppendLine("                }");
+                sb.AppendLine("                _logWriter.WriteLine(DateTime.Now.ToString(\"HH:mm:ss\") + \" \" + msg);");
                 sb.AppendLine("                _logFail = 0;");
                 sb.AppendLine("                }");
-                sb.AppendLine("                catch { _logFail++; if (_logFail >= 3) _logOff = true; }   // 3회 실패 → 이번 판은 파일 로그 끔");
+                sb.AppendLine("                catch { _logFail++; if (_logFail >= 3) { _logOff = true; try { if (_logWriter != null) { _logWriter.Dispose(); _logWriter = null; } } catch { } } }   // 3회 실패 → 이번 판은 파일 로그 끔");
                 sb.AppendLine("            }");
                 sb.AppendLine("        }");
                 sb.AppendLine();
@@ -2089,7 +2096,7 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine();
             }
 
-            if (p.DebugEffectLog)
+            // LogForbid 도 **항상** 생성 — 금지 코드가 debugEffectLog 와 무관하게 호출한다
             {
                 sb.AppendLine("        private void LogForbid(string kind, ClientCard target)");
                 sb.AppendLine("        {");
