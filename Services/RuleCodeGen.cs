@@ -1463,15 +1463,20 @@ namespace WindBotAIEditor.Services
                     if (gate != null) parts.Add(gate);
                     if (r.OptionDesc > 0) parts.Add("options.Contains(" + LongLiteral(r.OptionDesc) + ")");
                     var idx = Math.Max(0, r.OptionIndex);
+                    // 2026-12-03: desc 로 식별한 옵션은 **그 desc 의 실제 위치**를 반환한다.
+                    //   (예전엔 optionIndex 를 반환해, 옵션 순서가 다르면 다른 효과를 골랐다)
+                    var retExpr = r.OptionDesc > 0
+                        ? "options.IndexOf(" + LongLiteral(r.OptionDesc) + ")"
+                        : "Math.Min(" + idx + ", options.Count - 1)";
                     // B-21: 로그 모드에서는 return 대신 idx 에 담아 마지막에 1회만 기록한다
-                    var pick = "options.Count == 0 ? 0 : Math.Min(" + idx + ", options.Count - 1)";
+                    var pick = "options.Count == 0 ? 0 : " + retExpr;
                     if (parts.Count == 0)
                     {
                         if (dbgOption) sb.AppendLine("            idx = " + pick + ";");
                         else
                         {
                             sb.AppendLine("            if (options.Count == 0) return 0;");
-                            sb.AppendLine("            return Math.Min(" + idx + ", options.Count - 1);");
+                            sb.AppendLine("            return " + retExpr + ";");
                         }
                         done = true;
                         break;
@@ -1482,7 +1487,7 @@ namespace WindBotAIEditor.Services
                     else
                     {
                         sb.AppendLine("                if (options.Count == 0) return 0;");
-                        sb.AppendLine("                return Math.Min(" + idx + ", options.Count - 1);");
+                        sb.AppendLine("                return " + retExpr + ";");
                     }
                     sb.AppendLine("            }");
                 }
@@ -3048,9 +3053,20 @@ namespace WindBotAIEditor.Services
         /// <summary>
         /// B-32: 테마 조건식. `excludeCards` 가 있으면 "그 카드를 뺀 테마 [몬스터]" 판정 헬퍼로 바꾼다.
         /// 예: 패에 테마 몬스터가 있지만 그게 스퀴즈뿐이면 콤보 대상이 아니다.
+        /// 2026-12-03: `value &gt; 1` 이면 **장수 조건**으로 생성한다(기존 저장 규칙의 value 를 존중).
         /// </summary>
         private static string ThemeCond(Condition c, string helper)
         {
+            if (c.Value > 1)
+            {
+                string fn = helper.StartsWith("Field") ? "CountFieldTheme"
+                    : helper.StartsWith("Hand") ? "CountHandTheme" : "CountGyTheme";
+                string mon = c.MonsterOnly ? "true" : "false";
+                string ex = (c.ExcludeCards == null || c.ExcludeCards.Count == 0)
+                    ? ", null"
+                    : ", new int[] { " + string.Join(", ", c.ExcludeCards.Select(id => id.ToString()).ToArray()) + " }";
+                return fn + "(" + SideExpr(c) + ", " + c.ThemeCode + ", " + mon + ex + ") >= " + c.Value;
+            }
             if (c.ExcludeCards == null || c.ExcludeCards.Count == 0)
                 return helper + "(" + SideExpr(c) + ", " + c.ThemeCode + ")";
             string arr = "new int[] { " + string.Join(", ", c.ExcludeCards.Select(id => id.ToString()).ToArray()) + " }";
@@ -3366,6 +3382,55 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("            for (int i = 0; i < f.Graveyard.Count; i++)");
             sb.AppendLine("                if (HasSetcode(f.Graveyard[i], code)) return true;");
             sb.AppendLine("            return false;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            // 2026-12-03: 테마 장수 조건(value>1) — boolean 헬퍼와 같은 존/조건을 센다.
+            sb.AppendLine("        private static int CountFieldTheme(ClientField f, int code, bool monsterOnly, int[] except)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (f == null || f.MonsterZone == null) return 0;");
+            sb.AppendLine("            int n = 0;");
+            sb.AppendLine("            for (int i = 0; i < f.MonsterZone.Length; i++)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                ClientCard c = f.MonsterZone[i];");
+            sb.AppendLine("                if (c == null) continue;");
+            sb.AppendLine("                if (monsterOnly && (c.Data == null || (c.Data.Type & 0x1) == 0)) continue;");
+            sb.AppendLine("                if (!HasSetcode(c, code)) continue;");
+            sb.AppendLine("                if (except != null && System.Array.IndexOf(except, c.Id) >= 0) continue;");
+            sb.AppendLine("                n++;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return n;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private static int CountHandTheme(ClientField f, int code, bool monsterOnly, int[] except)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (f == null || f.Hand == null) return 0;");
+            sb.AppendLine("            int n = 0;");
+            sb.AppendLine("            for (int i = 0; i < f.Hand.Count; i++)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                ClientCard c = f.Hand[i];");
+            sb.AppendLine("                if (c == null) continue;");
+            sb.AppendLine("                if (monsterOnly && (c.Data == null || (c.Data.Type & 0x1) == 0)) continue;");
+            sb.AppendLine("                if (!HasSetcode(c, code)) continue;");
+            sb.AppendLine("                if (except != null && System.Array.IndexOf(except, c.Id) >= 0) continue;");
+            sb.AppendLine("                n++;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return n;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private static int CountGyTheme(ClientField f, int code, bool monsterOnly, int[] except)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (f == null || f.Graveyard == null) return 0;");
+            sb.AppendLine("            int n = 0;");
+            sb.AppendLine("            for (int i = 0; i < f.Graveyard.Count; i++)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                ClientCard c = f.Graveyard[i];");
+            sb.AppendLine("                if (c == null) continue;");
+            sb.AppendLine("                if (monsterOnly && (c.Data == null || (c.Data.Type & 0x1) == 0)) continue;");
+            sb.AppendLine("                if (!HasSetcode(c, code)) continue;");
+            sb.AppendLine("                if (except != null && System.Array.IndexOf(except, c.Id) >= 0) continue;");
+            sb.AppendLine("                n++;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return n;");
             sb.AppendLine("        }");
             sb.AppendLine();
             if (!monsterOnly) return;
