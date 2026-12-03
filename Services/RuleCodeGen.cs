@@ -1463,11 +1463,11 @@ namespace WindBotAIEditor.Services
                     if (gate != null) parts.Add(gate);
                     if (r.OptionDesc > 0) parts.Add("options.Contains(" + LongLiteral(r.OptionDesc) + ")");
                     var idx = Math.Max(0, r.OptionIndex);
-                    // 2026-12-03: desc 로 식별한 옵션은 **그 desc 의 실제 위치**를 반환한다.
-                    //   (예전엔 optionIndex 를 반환해, 옵션 순서가 다르면 다른 효과를 골랐다)
-                    var retExpr = r.OptionDesc > 0
-                        ? "options.IndexOf(" + LongLiteral(r.OptionDesc) + ")"
-                        : "Math.Min(" + idx + ", options.Count - 1)";
+                    // 2026-12-03 (rev2): optionDesc 는 **게이트**(이 옵션 목록이 맞는가)이고,
+                    //   실제 선택은 optionIndex(0부터) 다.
+                    //   desc 위치를 반환하면, 같은 desc 를 게이트로 쓰면서 index 로 1/2번 효과를
+                    //   나누는 규칙(레이즈 문의 별들 1·2번)이 무너진다 → index 를 범위 안으로 클램프.
+                    var retExpr = "Math.Min(" + idx + ", options.Count - 1)";
                     // B-21: 로그 모드에서는 return 대신 idx 에 담아 마지막에 1회만 기록한다
                     var pick = "options.Count == 0 ? 0 : " + retExpr;
                     if (parts.Count == 0)
@@ -1493,7 +1493,7 @@ namespace WindBotAIEditor.Services
                 }
                 if (dbgOption)
                 {
-                    if (!done) sb.AppendLine("            if (idx < 0) idx = base.OnSelectOption(options);   // 조건 불충족 → 기본 동작 (로그는 1회)");
+                    if (!done) sb.AppendLine("            if (idx < 0) { int b = base.OnSelectOption(options); idx = (b >= 0 && options != null && b < options.Count) ? b : 0; }   // 조건 불충족 → 기본 동작(0 이상 보정, 로그는 1회)");
                     // 옵션 **전체 목록**을 남긴다 (무제물/제물 같은 소환 방법 선택 인덱스를 알아내기 위해)
                     sb.AppendLine("            string optStr = \"\";");
                     sb.AppendLine("            if (options != null)");
