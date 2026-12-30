@@ -1,0 +1,527 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using WindBotAIEditor.Models;
+
+namespace WindBotAIEditor.Services
+{
+    /// <summary>
+    /// P1-12 (2026-12-22): rules.json 논리 오류 정적 검증기 (컴파일 전 게이트).
+    /// <para>검사 항목: 스키마/빈 규칙, SelectUnselect + whenMax&gt;1, 조건 없는 상위 규칙의 하위 규칙 가림,
+    /// themeCode==0 테마 조건, SelectOption optionDesc 누락/중복/형식, 중복 행동/선택/금지 규칙, 알 수 없는 콜백/조건/금지 행동,
+    /// EffectDesc 상위 카드ID 불일치, 금지 conditionMode 오용, 빈 루트/루트 단계,
+    /// SelectPosition position 값(attack|defence|first) 검사, whenCard 미지원 콜백(SelectPlace/AnnounceCard) 차단 등.</para>
+    /// <para>파일 쓰기 없음 · 카드 DB 불필요.</para>
+    /// </summary>
+    public static class RuleValidator
+    {
+        public sealed class ValidationIssue
+        {
+            public string Severity { get; set; } = "warn";   // error | warn | info
+            public string Code { get; set; } = "";
+            public string Section { get; set; } = "";        // profile | actions | choices | forbids | triggers | routes
+            public int Index { get; set; } = -1;
+            public string RuleId { get; set; } = "";
+            public string Message { get; set; } = "";
+
+            public override string ToString()
+            {
+                var sb = new StringBuilder();
+                sb.Append('[').Append(Severity).Append("] ").Append(Code);
+                if (!string.IsNullOrEmpty(Section)) sb.Append(' ').Append(Section);
+                if (Index >= 0) sb.Append(" #").Append(Index);
+                if (!string.IsNullOrEmpty(RuleId)) sb.Append(" (").Append(RuleId).Append(')');
+                sb.Append(": ").Append(Message);
+                return sb.ToString();
+            }
+        }
+
+        public sealed class ValidationReport
+        {
+            public string File { get; set; } = "";
+            public string Engine { get; set; } = "";
+            public int SchemaVersion { get; set; }
+            public List<ValidationIssue> Issues { get; set; } = new List<ValidationIssue>();
+
+            public int ErrorCount => Issues.Count(i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase));
+            public int WarningCount => Issues.Count(i => string.Equals(i.Severity, "warn", StringComparison.OrdinalIgnoreCase));
+            public int InfoCount => Issues.Count(i => string.Equals(i.Severity, "info", StringComparison.OrdinalIgnoreCase));
+            public bool Ok => ErrorCount == 0;
+            public bool OkStrict => ErrorCount == 0 && WarningCount == 0;
+
+            public string Summary =>
+                (Ok ? "OK" : "FAIL") + " errors=" + ErrorCount + " warnings=" + WarningCount + " infos=" + InfoCount +
+                " issues=" + Issues.Count;
+        }
+
+        private static readonly string[] CardActions =
+        {
+            "Activate", "Summon", "SpSummon", "MonsterSet", "SpellSet", "Repos", "SummonOrSet"
+        };
+
+        // ---------------------------------------------------------------- 공개 API
+
+        /// <summary>프로필(이미 역직렬화된 모델)을 정적 검증한다.</summary>
+        public static ValidationReport Validate(AiProfile? profile)
+        {
+            var report = new ValidationReport();
+            if (profile == null)
+            {
+                Add(report, "error", "VAL000", "profile", -1, "", "프로필이 null 입니다 (JSON 파싱 실패)");
+                return report;
+            }
+            var maxSchema = new AiProfile().SchemaVersion;
+            report.Engine = profile.Engine ?? "";
+            report.SchemaVersion = profile.SchemaVersion;
+
+            if (string.IsNullOrWhiteSpace(profile.Engine))
+                Add(report, "error", "VAL001", "profile", -1, "", "engine 이름이 비어 있습니다");
+            if (profile.SchemaVersion <= 0)
+                Add(report, "error", "VAL002", "profile", -1, "", "schemaVersion 이 없거나 0 입니다");
+            else if (profile.SchemaVersion > maxSchema)
+                Add(report, "error", "VAL003", "profile", -1, "",
+                    "schemaVersion " + profile.SchemaVersion + " 은 이 앱이 지원하는 최대 버전(" + maxSchema + ")보다 높습니다");
+
+            var actions = profile.Actions ?? new List<ActionRule>();
+            var choices = (profile.Choices ?? new List<ChoiceRule>()).ToList();
+            var forbids = profile.Forbids ?? new List<ForbidRule>();
+            var triggers = profile.Triggers ?? new List<FinishTrigger>();
+            var opps = profile.OppTriggers ?? new List<OppTrigger>();
+            var routes = profile.Routes ?? new System.Collections.ObjectModel.ObservableCollection<RouteSet>();
+            var routesSecond = profile.RoutesSecond ?? new System.Collections.ObjectModel.ObservableCollection<RouteSet>();
+
+            if (actions.Count == 0 && choices.Count == 0 && forbids.Count == 0 &&
+                triggers.Count == 0 && opps.Count == 0 && routes.Count == 0 && routesSecond.Count == 0)
+            {
+                Add(report, "warn", "VAL004", "profile", -1, "",
+                    "규칙이 비어 있습니다 (자유 플레이 기본값으로만 동작합니다)");
+            }
+
+            ValidateActions(report, actions);
+            ValidateChoices(report, choices);
+            ValidateForbids(report, forbids);
+            ValidateTriggers(report, triggers, opps);
+            ValidateRoutes(report, routes, "routes");
+            ValidateRoutes(report, routesSecond, "routesSecond");
+            return report;
+        }
+
+        /// <summary>JSON 문자열을 ProfileJsonGuard 로 확인한 뒤 검증한다. 형식 오류면 parseError 에 이유를 담고 null 을 반환.</summary>
+        public static ValidationReport? ValidateJson(string json, out string parseError, string file = "")
+        {
+            if (!ProfileJsonGuard.IsEditorProfile(json, out parseError)) return null;
+            AiProfile? p;
+            try
+            {
+                p = JsonSerializer.Deserialize<AiProfile>(json, WindBotProject.JsonOpts);
+            }
+            catch (JsonException ex)
+            {
+                parseError = "JSON 파싱 실패: " + ex.Message;
+                return null;
+            }
+            if (p == null) { parseError = "프로필이 null 입니다"; return null; }
+            parseError = "";
+            var rawSchema = p.SchemaVersion;
+            try { RuleMigration.Normalize(p); } catch { /* 검증기는 마이그레이션 실패도 계속 본다 */ }
+            p.SchemaVersion = rawSchema;   // 원본 스키마 버전을 그대로 검사(마이그레이션이 13 으로 올리기 전 값)
+            var report = Validate(p);
+            report.File = file;
+            return report;
+        }
+
+        public static string ToText(ValidationReport report, bool includeSummary = true)
+        {
+            var sb = new StringBuilder();
+            if (!string.IsNullOrEmpty(report.File))
+                sb.AppendLine("FILE " + report.File);
+            sb.AppendLine("ENGINE " + report.Engine + " schema=" + report.SchemaVersion);
+            foreach (var i in report.Issues) sb.AppendLine(i.ToString());
+            if (includeSummary) sb.AppendLine("SUMMARY " + report.Summary);
+            return sb.ToString();
+        }
+
+        public static string ToJson(ValidationReport report, bool indented = true)
+        {
+            var opts = new JsonSerializerOptions
+            {
+                WriteIndented = indented,
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            };
+            return JsonSerializer.Serialize(report, opts);
+        }
+
+        // ---------------------------------------------------------------- 내부 헬퍼
+
+        private static ValidationIssue Add(ValidationReport r, string severity, string code, string section, int index, string ruleId, string message)
+        {
+            var issue = new ValidationIssue { Severity = severity, Code = code, Section = section, Index = index, RuleId = ruleId ?? "", Message = message };
+            r.Issues.Add(issue);
+            return issue;
+        }
+
+        private static string RuleLabel(object rule, int index)
+        {
+            // DSL 확장 RuleId 가 생기면 리플렉션으로 읽어 표시한다(하위 호환 · 컴파일 의존 없음).
+            var prop = rule.GetType().GetProperty("RuleId");
+            if (prop != null)
+            {
+                var v = prop.GetValue(rule) as string;
+                if (!string.IsNullOrWhiteSpace(v)) return v!;
+            }
+            return "";
+        }
+
+        private static bool IsKnownKind(string? kind) =>
+            !string.IsNullOrWhiteSpace(kind) && ConditionKind.All.Any(k => string.Equals(k.Id, kind, StringComparison.Ordinal));
+
+        private static bool IsKnownActionType(string? type) =>
+            !string.IsNullOrWhiteSpace(type) && ExecutorTypeOption.All.Any(t => string.Equals(t.Id, type, StringComparison.Ordinal));
+
+        private static bool IsKnownChoiceKind(string? on) =>
+            !string.IsNullOrWhiteSpace(on) &&
+            (string.Equals(on, "SelectUnselect", StringComparison.Ordinal) ||
+             ChoiceKind.All.Any(k => string.Equals(k.Id, on, StringComparison.Ordinal)));
+
+        private static bool IsKnownForbidAction(string? action) =>
+            !string.IsNullOrWhiteSpace(action) && ForbidAction.All.Any(a => string.Equals(a.Id, action, StringComparison.Ordinal));
+
+        private static bool IsKnownPick(string? pick)
+        {
+            if (string.IsNullOrWhiteSpace(pick)) return false;
+            if (string.Equals(pick, "finish", StringComparison.Ordinal)) return true;
+            return PickPolicy.All.Any(p => string.Equals(p.Id, pick, StringComparison.Ordinal));
+        }
+
+        private static void CheckConditions(ValidationReport r, IEnumerable<Condition>? conds, string section, int index, string ruleId, string where)
+        {
+            if (conds == null) return;
+            var n = 0;
+            foreach (var c in conds)
+            {
+                var at = where + " 조건[" + n + "]";
+                n++;
+                if (c == null) continue;
+                if (string.IsNullOrWhiteSpace(c.Kind))
+                {
+                    Add(r, "error", "VAL100", section, index, ruleId, at + ": kind 가 비어 있습니다");
+                    continue;
+                }
+                var def = ConditionKind.All.FirstOrDefault(k => string.Equals(k.Id, c.Kind, StringComparison.Ordinal));
+                if (def == null)
+                {
+                    Add(r, "error", "VAL101", section, index, ruleId, at + ": 알 수 없는 조건 kind '" + c.Kind + "'");
+                    continue;
+                }
+                if (def.NeedsTheme && c.ThemeCode == 0)
+                    Add(r, "warn", "VAL102", section, index, ruleId,
+                        at + ": " + c.Kind + " 의 themeCode 가 0 입니다(테마 무관 = 사실상 전체/필터 없음). 테마 setcode 를 지정하세요");
+                if (def.NeedsRace && c.RaceId == 0)
+                    Add(r, "warn", "VAL103", section, index, ruleId,
+                        at + ": " + c.Kind + " 의 RaceId(종족)가 0 입니다 — 종족을 지정하지 않으면 조건이 넓게 통과합니다");
+                if (def.NeedsCard && c.Card <= 0)
+                    Add(r, "warn", "VAL104", section, index, ruleId,
+                        at + ": " + c.Kind + " 는 카드 ID 가 필요한데 card 가 0 입니다");
+                if (!string.IsNullOrEmpty(c.Join) &&
+                    !string.Equals(c.Join, "and", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(c.Join, "or", StringComparison.OrdinalIgnoreCase))
+                    Add(r, "warn", "VAL105", section, index, ruleId, at + ": join 값 '" + c.Join + "' 은 and/or 가 아닙니다");
+                if (!string.IsNullOrEmpty(c.Op) && c.Op != ">=" && c.Op != "<=" && c.Op != "==" && c.Op != "!=" && c.Op != ">" && c.Op != "<")
+                    Add(r, "warn", "VAL106", section, index, ruleId, at + ": op 값 '" + c.Op + "' 을 해석할 수 없습니다");
+            }
+        }
+
+        // ---------------------------------------------------------------- actions
+
+        private static void ValidateActions(ValidationReport r, List<ActionRule> actions)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < actions.Count; i++)
+            {
+                var a = actions[i];
+                if (a == null) continue;
+                var rid = RuleLabel(a, i);
+                if (string.IsNullOrWhiteSpace(a.Type))
+                    Add(r, "warn", "VAL300", "actions", i, rid, "행동 type 이 비어 있습니다");
+                else if (!IsKnownActionType(a.Type))
+                    Add(r, "warn", "VAL301", "actions", i, rid, "알 수 없는 행동 type '" + a.Type + "'");
+
+                if (a.Card <= 0 && CardActions.Contains(a.Type ?? "", StringComparer.Ordinal))
+                    Add(r, "warn", "VAL302", "actions", i, rid,
+                        a.Type + ": 카드 ID 0 (카드 무관·범용 규칙입니다 — 의도한 것이 아니라면 카드 ID 를 지정하세요)");
+
+                if (a.EffectDesc >= 0 && a.Card > 0 && (a.EffectDesc >> 20) != a.Card)
+                    Add(r, "warn", "VAL303", "actions", i, rid,
+                        "effectDesc " + a.EffectDesc + " 의 상위 카드ID(" + (a.EffectDesc >> 20) + ")가 card(" + a.Card + ")와 다릅니다");
+
+                CheckConditions(r, a.Conditions, "actions", i, rid, "행동");
+
+                var condSig = ConditionsSignature(a.Conditions);
+                var key = (a.Type ?? "") + "|" + a.Card + "|" + a.EffectDesc + "|" + condSig;
+                if (!seen.Add(key))
+                    Add(r, "warn", "VAL304", "actions", i, rid,
+                        "동일한 행동 규칙이 중복되었습니다 (" + a.Type + " card=" + a.Card + ")");
+            }
+        }
+
+        // ---------------------------------------------------------------- choices
+
+        private static void ValidateChoices(ValidationReport r, List<ChoiceRule> choices)
+        {
+            for (var i = 0; i < choices.Count; i++)
+            {
+                var c = choices[i];
+                if (c == null) continue;
+                var rid = RuleLabel(c, i);
+                if (string.IsNullOrWhiteSpace(c.On))
+                    Add(r, "error", "VAL200", "choices", i, rid, "선택 콜백 On 이 비어 있습니다");
+                else if (!IsKnownChoiceKind(c.On))
+                    Add(r, "warn", "VAL201", "choices", i, rid, "알 수 없는 선택 콜백 On '" + c.On + "'");
+
+                if (string.IsNullOrWhiteSpace(c.Pick))
+                    Add(r, "warn", "VAL202", "choices", i, rid, "선택 정책 Pick 이 비어 있습니다");
+                else if (!IsKnownPick(c.Pick))
+                    Add(r, "warn", "VAL203", "choices", i, rid, "알 수 없는 선택 정책 Pick '" + c.Pick + "'");
+
+                // P1-4: SelectUnselect 는 WindBot 이 항상 max=1 로 호출한다
+                if (string.Equals(c.On, "SelectUnselect", StringComparison.Ordinal) && c.WhenMax > 1)
+                    Add(r, "warn", "VAL204", "choices", i, rid,
+                        "SelectUnselect 에 whenMax=" + c.WhenMax + " — MSG_SELECT_UNSELECT_CARD 는 WindBot 에서 항상 max=1 이라 죽은 규칙입니다. whenHint(526 공개/504 묘지/502 파괴 등)로 분기하세요");
+
+                if (string.Equals(c.Pick, "codeMatch", StringComparison.Ordinal) && c.Card <= 0)
+                    Add(r, "warn", "VAL205", "choices", i, rid, "pick=codeMatch 인데 card 가 0 입니다");
+
+                if (c.PickMax < 0)
+                    Add(r, "error", "VAL211", "choices", i, rid,
+                        "pickMax 가 음수입니다 (" + c.PickMax + ") — 0(상한 없음) 또는 양수여야 합니다");
+                if (c.PickMax > 0 && string.Equals(c.Pick, "chainCard", StringComparison.Ordinal))
+                    Add(r, "warn", "VAL212", "choices", i, rid,
+                        "pickMax=" + c.PickMax + " + pick=chainCard — 체인 카드 후보가 부족하면 상한과 무관하게 min 미만이 될 수 있습니다");
+
+                if (string.Equals(c.On, "SelectPosition", StringComparison.Ordinal))
+                {
+                    // 2026-12-28: SelectPositionByRule 은 position 값을 "defence"(영국식)만 수비로 해석한다.
+                    //   "defense"(미국식·① 행동 summonPosition 용)를 넣으면 조용히 공격으로 떨어지므로 error 로 차단.
+                    var pos = (c.Position ?? "").Trim();
+                    if (!string.Equals(pos, "attack", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(pos, "defence", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(pos, "first", StringComparison.OrdinalIgnoreCase))
+                        Add(r, "error", "VAL213", "choices", i, rid,
+                            "position '" + c.Position + "' 은(는) SelectPosition 에서 해석되지 않습니다 — attack|defence|first 만 허용(수비는 'defence' 영국식; 'defense' 는 공격으로 떨어집니다)");
+                }
+                // 2026-12-28: SelectPositionByRule 은 whenCard 게이트를 지원하지만, SelectZoneByRule/OnSelectAnnounceCard 는
+                //   아직 whenCard 를 무시한다(코드젠 동작 변경 없이 validate error 로만 차단).
+                if ((string.Equals(c.On, "SelectPlace", StringComparison.Ordinal) ||
+                     string.Equals(c.On, "SelectAnnounceCard", StringComparison.Ordinal) ||
+                     string.Equals(c.On, "AnnounceCard", StringComparison.Ordinal)) && c.WhenCard > 0)
+                    Add(r, "error", "VAL214", "choices", i, rid,
+                        c.On + " 규칙에 whenCard=" + c.WhenCard + " — 현재 코드젠은 이 콜백에서 whenCard 를 무시합니다. " +
+                        "whenCard 를 빼거나 해당 콜백 대신 다른 방법(예: SelectCard)을 사용하세요");
+
+                if (string.Equals(c.On, "SelectOption", StringComparison.Ordinal))
+                {
+                    if (c.OptionDesc == 0 && c.WhenCard > 0)
+                        Add(r, "warn", "VAL206", "choices", i, rid,
+                            "SelectOption 규칙(whenCard=" + c.WhenCard + ")에 optionDesc 가 없습니다 — 옵션 목록이 다를 때 오선택 위험이 있습니다(optionDesc 는 (카드ID<<20)|n)");
+                    else if (c.OptionDesc != 0)
+                    {
+                        var hi = c.OptionDesc >> 20;
+                        var lo = c.OptionDesc & 0xFFFFF;
+                        if (hi <= 0 || lo >= 16)
+                            Add(r, "warn", "VAL207", "choices", i, rid,
+                                "optionDesc " + c.OptionDesc + " 형식이 의심됩니다 — (카드ID<<20)|n, n=0..15 이어야 합니다");
+                        if (c.WhenCard > 0 && hi != c.WhenCard)
+                            Add(r, "warn", "VAL208", "choices", i, rid,
+                                "optionDesc 상위 카드ID(" + hi + ")가 whenCard(" + c.WhenCard + ")와 다릅니다");
+                    }
+
+                    // 동일 SelectOption 규칙 중복 (조건이 둘 다 비어 있을 때만 확실한 중복으로 본다)
+                    for (var j = 0; j < i; j++)
+                    {
+                        var b = choices[j];
+                        if (b == null || !string.Equals(b.On, "SelectOption", StringComparison.Ordinal)) continue;
+                        if (ConditionsCount(b.Conditions) > 0 || ConditionsCount(c.Conditions) > 0) continue;
+                        if (b.WhenCard == c.WhenCard && b.WhenHint == c.WhenHint && b.OptionDesc == c.OptionDesc &&
+                            b.OptionIndex == c.OptionIndex && b.WhenMax == c.WhenMax && b.Pick == c.Pick && b.YesNo == c.YesNo)
+                        {
+                            Add(r, "warn", "VAL209", "choices", i, rid,
+                                "동일한 SelectOption 규칙이 #" + j + " 와 중복되었습니다 (whenCard=" + c.WhenCard + " optionDesc=" + c.OptionDesc +
+                                " optionIndex=" + c.OptionIndex + ")");
+                            break;
+                        }
+                    }
+                }
+
+                CheckConditions(r, c.Conditions, "choices", i, rid, "선택");
+            }
+
+            // 조건 없는 상위 규칙이 하위 규칙을 가림 (Priority 낮을수록 먼저 · 안정 정렬)
+            var ordered = choices
+                .Select((c, idx) => new { c, idx })
+                .Where(x => x.c != null)
+                .OrderBy(x => x.c!.Priority)
+                .ThenBy(x => x.idx)
+                .ToList();
+            for (var bIdx = 0; bIdx < ordered.Count; bIdx++)
+            {
+                var lower = ordered[bIdx].c!;
+                if (ConditionsCount(lower.Conditions) == 0) continue;
+                for (var aIdx = 0; aIdx < bIdx; aIdx++)
+                {
+                    var upper = ordered[aIdx].c!;
+                    if (!string.Equals(upper.On, lower.On, StringComparison.Ordinal)) continue;
+                    if (ConditionsCount(upper.Conditions) > 0) continue;
+                    if (!FiltersCompatible(upper, lower)) continue;
+                    Add(r, "warn", "VAL210", "choices", ordered[bIdx].idx, RuleLabel(lower, ordered[bIdx].idx),
+                        "상위 규칙 #" + ordered[aIdx].idx + "(조건 없음, priority=" + upper.Priority + ")이 조건 있는 하위 규칙 #" +
+                        ordered[bIdx].idx + "(priority=" + lower.Priority + ")보다 먼저 적용되어 하위 규칙을 가립니다");
+                    break;
+                }
+            }
+        }
+
+        private static bool FiltersCompatible(ChoiceRule upper, ChoiceRule lower)
+        {
+            if (upper.WhenCard != 0 && upper.WhenCard != lower.WhenCard) return false;
+            if (upper.WhenMax != 0 && upper.WhenMax != lower.WhenMax) return false;
+            if (upper.WhenHint != 0 && upper.WhenHint != lower.WhenHint) return false;
+            if (string.Equals(lower.On, "SelectOption", StringComparison.Ordinal))
+            {
+                if (upper.OptionDesc != 0 && upper.OptionDesc != lower.OptionDesc) return false;
+                if (upper.OptionIndex != lower.OptionIndex) return false;
+            }
+            if (string.Equals(lower.On, "SelectYesNo", StringComparison.Ordinal) && upper.YesNo != lower.YesNo) return false;
+            return true;
+        }
+
+        // ---------------------------------------------------------------- forbids
+
+        private static void ValidateForbids(ValidationReport r, List<ForbidRule> forbids)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < forbids.Count; i++)
+            {
+                var f = forbids[i];
+                if (f == null) continue;
+                var rid = RuleLabel(f, i);
+                if (f.Card <= 0 && !string.Equals(f.Action, "SummonSetTheme", StringComparison.Ordinal))
+                    Add(r, "warn", "VAL400", "forbids", i, rid, f.Action + ": 금지 카드 ID 가 0 입니다 (카드 지정 필요)");
+                if (string.IsNullOrWhiteSpace(f.Action))
+                    Add(r, "warn", "VAL401", "forbids", i, rid, "금지 action 이 비어 있습니다");
+                else if (!IsKnownForbidAction(f.Action))
+                    Add(r, "warn", "VAL402", "forbids", i, rid, "알 수 없는 금지 action '" + f.Action + "'");
+
+                var mode = f.ConditionMode ?? "";
+                if (!string.Equals(mode, "allow", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(mode, "deny", StringComparison.OrdinalIgnoreCase))
+                    Add(r, "warn", "VAL403", "forbids", i, rid, "conditionMode '" + mode + "' 은 allow/deny 가 아닙니다");
+                else if (string.Equals(mode, "deny", StringComparison.OrdinalIgnoreCase) && ConditionsCount(f.Conditions) == 0)
+                    Add(r, "warn", "VAL404", "forbids", i, rid,
+                        "conditionMode=deny 인데 조건이 비어 있습니다 — 조건이 없으면 해석 모드가 무시되고 항상 금지됩니다");
+                if (string.Equals(f.Action, "SummonSetTheme", StringComparison.Ordinal) && f.ThemeCode == 0)
+                    Add(r, "warn", "VAL405", "forbids", i, rid,
+                        "SummonSetTheme 금지의 themeCode 가 0 입니다 — 규칙이 무시됩니다(테마 setcode 필요)");
+
+                CheckConditions(r, f.Conditions, "forbids", i, rid, "금지");
+
+                var key = (f.Action ?? "") + "|" + f.Card + "|" + f.EffectDesc + "|" + f.TurnScope + "|" + mode + "|" + ConditionsSignature(f.Conditions);
+                if (!seen.Add(key))
+                    Add(r, "warn", "VAL406", "forbids", i, rid,
+                        "동일한 금지 규칙이 중복되었습니다 (" + f.Action + " card=" + f.Card + ")");
+            }
+        }
+
+        // ---------------------------------------------------------------- triggers / oppTriggers
+
+        private static void ValidateTriggers(ValidationReport r, List<FinishTrigger> triggers, List<OppTrigger> opps)
+        {
+            for (var i = 0; i < triggers.Count; i++)
+            {
+                var t = triggers[i];
+                if (t == null) continue;
+                if (t.Card <= 0)
+                    Add(r, "warn", "VAL420", "triggers", i, "", "트리거 card 가 0 입니다");
+                if (!new[] { "myField", "hand", "graveyard", "enemyField" }.Contains(t.Zone ?? ""))
+                    Add(r, "warn", "VAL421", "triggers", i, "", "알 수 없는 트리거 zone '" + t.Zone + "'");
+                if (!new[] { "battle", "end", "none" }.Contains(t.WhenDone ?? ""))
+                    Add(r, "warn", "VAL422", "triggers", i, "", "알 수 없는 트리거 whenDone '" + t.WhenDone + "'");
+            }
+            for (var i = 0; i < opps.Count; i++)
+            {
+                var o = opps[i];
+                if (o == null) continue;
+                if (o.Card <= 0)
+                    Add(r, "warn", "VAL423", "oppTriggers", i, "", "상대 트리거 card 가 0 입니다");
+            }
+        }
+
+        // ---------------------------------------------------------------- routes
+
+        private static void ValidateRoutes(ValidationReport r, IEnumerable<RouteSet>? sets, string section)
+        {
+            if (sets == null) return;
+            var list = sets.ToList();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var defaults = 0;
+            for (var i = 0; i < list.Count; i++)
+            {
+                var s = list[i];
+                if (s == null) continue;
+                if (s.IsDefault) defaults++;
+                CheckConditions(r, s.Conditions, section, i, "", "루트 '" + (s.Name ?? "") + "'");
+                if (!string.IsNullOrWhiteSpace(s.Name) && !names.Add(s.Name.Trim()))
+                    Add(r, "info", "VAL500", section, i, "", "루트 이름 '" + s.Name + "' 이 중복되었습니다");
+                if (s.Steps == null || s.Steps.Count == 0)
+                {
+                    Add(r, "warn", "VAL501", section, i, "", "전개 루트 '" + (s.Name ?? "") + "' 에 단계가 없습니다");
+                    continue;
+                }
+                for (var si = 0; si < s.Steps.Count; si++)
+                {
+                    var st = s.Steps[si];
+                    if (st == null) continue;
+                    if (st.Options == null || st.Options.Count == 0)
+                    {
+                        Add(r, "warn", "VAL502", section, i, "", "루트 '" + (s.Name ?? "") + "' 단계 #" + si + " 에 선택지(options)가 없습니다");
+                        continue;
+                    }
+                    for (var oi = 0; oi < st.Options.Count; oi++)
+                    {
+                        var op = st.Options[oi];
+                        if (op == null) continue;
+                        var where = "루트 '" + (s.Name ?? "") + "' 단계 #" + si + " 옵션 #" + oi;
+                        if (string.IsNullOrWhiteSpace(op.Action) || !IsKnownActionType(op.Action))
+                            Add(r, "warn", "VAL503", section, i, "", where + ": 알 수 없는 action '" + op.Action + "'");
+                        if (op.Card <= 0 && CardActions.Contains(op.Action ?? "", StringComparer.Ordinal))
+                            Add(r, "warn", "VAL504", section, i, "", where + ": card 가 0 입니다");
+                        CheckConditions(r, op.Conditions, section, i, "", where);
+                    }
+                }
+            }
+            if (defaults > 1)
+                Add(r, "warn", "VAL505", section, -1, "", "기본 루트(★ default)가 " + defaults + "개입니다 — 트랙당 1개만 기본이어야 합니다");
+        }
+
+        // ---------------------------------------------------------------- signatures
+
+        private static int ConditionsCount(List<Condition>? c) => c == null ? 0 : c.Count(x => x != null);
+
+        private static string ConditionsSignature(List<Condition>? conds)
+        {
+            if (conds == null || conds.Count == 0) return "";
+            var sb = new StringBuilder();
+            foreach (var c in conds)
+            {
+                if (c == null) continue;
+                sb.Append(c.Kind).Append(':').Append(c.Op).Append(':').Append(c.Value).Append(':').Append(c.Count)
+                  .Append(':').Append(c.Card).Append(':').Append(c.Side).Append(':').Append(c.Group).Append(':').Append(c.Join)
+                  .Append(':').Append(c.Not ? '1' : '0').Append(':').Append(c.ThemeCode).Append(':').Append(c.RaceId)
+                  .Append(':').Append(c.MonsterOnly ? '1' : '0').Append(';');
+            }
+            return sb.ToString();
+        }
+    }
+}

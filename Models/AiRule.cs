@@ -61,6 +61,15 @@ namespace WindBotAIEditor.Models
 
         public string Note { get; set; } = "";
 
+        /// <summary>P1-9: 안정 규칙 식별자. 비어 있으면 코드젠이 내용 기반 안정 ID 를 자동 생성한다.</summary>
+        public string RuleId { get; set; } = "";
+
+        /// <summary>
+        /// P1-6: 1턴 1회(OPT) 추적 키. 비어 있으면 추적하지 않는다.
+        /// 값이 있으면 같은 턴에 이 키가 이미 사용된 경우 실행하지 않고, 매칭 시 사용으로 기록한다.
+        /// </summary>
+        public string OncePerTurnKey { get; set; } = "";
+
         public List<Condition> Conditions { get; set; } = new List<Condition>();
 
         /// <summary>소환 존: any(자동) | main(메인 몬스터 존) | extra(엑스트라 몬스터 존)</summary>
@@ -240,6 +249,12 @@ namespace WindBotAIEditor.Models
         /// <summary>B-14: 조건 부정 — 식 전체를 !(...) 로 감싼다</summary>
         public bool Not { get; set; }
 
+        /// <summary>
+        /// P1-6: OPT 추적 키 — <c>myEffectActivatedThisTurn</c> 조건에서 사용한다.
+        /// 비어 있고 Card 가 있으면 카드 ID 기준으로, 둘 다 없으면 항상 false 로 판정한다.
+        /// </summary>
+        public string OncePerTurnKey { get; set; } = "";
+
         /// <summary>B-14: 테마 조건에서 몬스터만 (Data.Type &amp; 0x1)</summary>
         public bool MonsterOnly { get; set; }
 
@@ -339,6 +354,23 @@ namespace WindBotAIEditor.Models
 
         /// <summary>우선순위 (낮을수록 먼저 매칭)</summary>
         public int Priority { get; set; } = 100;
+
+        /// <summary>P1-9: 안정 규칙 식별자. 비어 있으면 코드젠이 내용 기반 안정 ID 를 자동 생성한다.</summary>
+        public string RuleId { get; set; } = "";
+
+        /// <summary>
+        /// P1-4: 공개/다중 선택 조기 완료 한도. Pick="finish" 일 때
+        /// 남은 후보(cards.Count)가 이 값 이하이고 min == 0 이면 빈 목록을 반환해 선택을 끝낸다.
+        /// 0 이면 한도 없이 min == 0 조건만 본다.
+        /// </summary>
+        public int RevealLimit { get; set; }
+
+        /// <summary>
+        /// B-77/v16c: SelectCard 선택 장수 상한 (0 = 상한 없음).
+        /// 양수이면 생성 OnSelectCard 의 Pick 에 전달하는 max 를
+        /// Math.Max(min, Math.Min(max, PickMax)) 로 캡한다(min 미달 방지).
+        /// </summary>
+        public int PickMax { get; set; } = 0;
 
         /// <summary>콜백 이름 (SelectCard, SelectSum, RitualTribute, FusionMaterial ...)</summary>
         public string On
@@ -910,9 +942,12 @@ namespace WindBotAIEditor.Models
     /// <summary>한 엔진(덱)의 전체 AI 프로필 — 파일로 저장/복원.</summary>
     public class AiProfile
     {
+        /// <summary>P2-5: 현재 규칙 스키마 버전 단일 소스 (모델·코드젠 헤더·문서가 같은 값을 쓴다).</summary>
+        public const int CurrentSchemaVersion = 13;
+
         public string Engine { get; set; } = "MyDeck";
         public string Description { get; set; } = "";
-        public int SchemaVersion { get; set; } = 13;
+        public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
         /// <summary>2026-11-02: 포팅 스캐폴드 원본 경로(참고용)</summary>
         public string ScaffoldSource { get; set; } = "";
@@ -976,6 +1011,12 @@ namespace WindBotAIEditor.Models
 
         /// <summary>발동 시 카드/효과번호(desc)를 로그로 기록 (효과번호 확인용)</summary>
         public bool DebugEffectLog { get; set; }
+
+        /// <summary>
+        /// P1-9: 로그를 기계 판독용 JSONL 한 줄 형식으로 출력한다 (기본 false = 기존 텍스트 로그).
+        /// true 이면 DebugEffectLog 를 켜지 않아도 핵심 히트/선택 로그가 생성된다.
+        /// </summary>
+        public bool DebugLogJsonl { get; set; } = false;
 
         /// <summary>가위바위보 선택: random | 1 | 2 | 3</summary>
         public string RpsHand { get; set; } = "random";
@@ -1137,6 +1178,9 @@ namespace WindBotAIEditor.Models
         public string Action { get; set; } = "Activate";
 
         public string Note { get; set; } = "";
+
+        /// <summary>P1-9: 안정 규칙 식별자. 비어 있으면 코드젠이 내용 기반 안정 ID 를 자동 생성한다.</summary>
+        public string RuleId { get; set; } = "";
 
         /// <summary>우선순위 (낮을수록 먼저 적용)</summary>
         public int Priority { get; set; } = 100;
@@ -1609,6 +1653,9 @@ namespace WindBotAIEditor.Models
               new ConditionKind { Id = "extraHas",          Label = "내 엑스트라 덱에 특정 카드", NeedsValue = false, NeedsCard = true, NeedsSide = false, FixedSide = "me" },   // 2026-10-29
             new ConditionKind { Id = "hasInGraveyard",    Label = "묘지에 특정 카드", NeedsValue = false, NeedsCard = true, NeedsSide = true },
             new ConditionKind { Id = "cardCount",         Label = "특정 카드 수 (패+필드+묘지+제외)", NeedsValue = true, NeedsCard = true, NeedsSide = true },
+            // P1-5: 덱 잔량 조건 — ClientField.Deck 안전 조회 (내 덱 기준, 덱에서 패/필드/묘지/제외로 빠진 카드 판정)
+            new ConditionKind { Id = "hasInDeck",         Label = "덱에 특정 카드 있음", NeedsValue = false, NeedsCard = true, NeedsSide = false, FixedSide = "me" },
+            new ConditionKind { Id = "deckCardCount",     Label = "덱에 특정 카드 수", NeedsValue = true, NeedsCard = true, NeedsSide = false, FixedSide = "me" },
             new ConditionKind { Id = "hasOnField",        Label = "필드에 특정 카드", NeedsValue = false, NeedsCard = true, NeedsSide = true },
             new ConditionKind { Id = "fieldHasLevel", Label = "필드에 레벨 N 몬스터 있음", NeedsValue = true, NeedsSide = true },
             new ConditionKind { Id = "fieldHasRank",  Label = "필드에 랭크 N 몬스터 있음", NeedsValue = true, NeedsSide = true },
@@ -1667,6 +1714,8 @@ namespace WindBotAIEditor.Models
             new ConditionKind { Id = "chainHasCard",   Label = "현재 체인에 특정 카드 있음", NeedsValue = false, NeedsCard = true },
             // 2026-11-02: 이번 턴 내가 그 카드를 발동했는가 (= OnChaining 기록). 같은 카드의 2번째 발동을 구분할 때 쓴다.
             new ConditionKind { Id = "myCardActivatedThisTurn", Label = "이번 턴 내가 발동한 카드", NeedsValue = false, NeedsCard = true, FixedSide = "me" },
+            // P1-6: OnChaining 기반 내 효과 OPT 추적 (OncePerTurnKey 또는 카드 ID 기준)
+            new ConditionKind { Id = "myEffectActivatedThisTurn", Label = "이번 턴 내 효과 발동됨 (OPT 키)", NeedsValue = false, NeedsCard = true, FixedSide = "me" },
             new ConditionKind { Id = "cardIsDisabled", Label = "이 카드는 효과 무효 상태", NeedsValue = false },
             // 2026-10-30: 대상 기준 무효 판정 — cardIsDisabled 는 '발동하는 카드' 기준이라 대상 판정에 못 쓴다
             new ConditionKind { Id = "chainLastDisabled", Label = "체인 마지막 카드가 무효", NeedsValue = false },
@@ -1722,6 +1771,8 @@ namespace WindBotAIEditor.Models
             new PickPolicy { Id = "chainCard",          Label = "발동 중인 카드" },
             new PickPolicy { Id = "routeNext",          Label = "루트 다음 단계 카드" },
             new PickPolicy { Id = "firstAvailable",     Label = "목록 순서대로" },
+            // P1-4: 공개/다중 선택(SelectUnselect) 에서 min == 0 일 때 빈 목록을 반환해 조기 완료
+            new PickPolicy { Id = "finish",             Label = "즉시 완료 (빈 선택)" },
         };
         public override string ToString() => Label;
     }
@@ -1734,6 +1785,8 @@ namespace WindBotAIEditor.Models
         public static readonly List<ChoiceKind> All = new List<ChoiceKind>
         {
             new ChoiceKind { Id = "SelectCard",        Label = "카드 선택 (일반)" },
+            // P1-4: 공개/다중 선택(MSG_SELECT_UNSELECT_CARD) — WindBot 은 OnSelectCard(min=0/1, max=1, hint)로 라우팅한다
+            new ChoiceKind { Id = "SelectUnselect",    Label = "공개/다중 선택 (SelectUnselect)" },
             new ChoiceKind { Id = "SelectSum",         Label = "합계 선택 (릴리스/제물)" },
             new ChoiceKind { Id = "RitualTribute",     Label = "의식 릴리스" },
             new ChoiceKind { Id = "FusionMaterial",    Label = "융합 소재" },
@@ -1788,7 +1841,7 @@ namespace WindBotAIEditor.Models
             foreach (var id in (p.DestructibleImmuneCards ?? new List<int>()))
                 if (id > 0 && !cleaned.Contains(id)) cleaned.Add(id);
             p.DestructibleImmuneCards = cleaned;
-            if (p.SchemaVersion < 13) p.SchemaVersion = 13;
+            if (p.SchemaVersion < AiProfile.CurrentSchemaVersion) p.SchemaVersion = AiProfile.CurrentSchemaVersion;
         }
 
         public static void NormalizeSkipResistant(AiProfile? p)

@@ -34,6 +34,8 @@ namespace WindBotAIEditor.Services
 
         /// <summary>
         /// 생성 소스를 컴파일 검증한다. 성공하면 Ok=true. DLL 은 임시 폴더에 만들고 지운다(실제 배포에는 쓰지 않는다).
+        /// <para>2026-12-22 (P1-3): PluginBuilder 와 같은 옵션(호환 빌드 시 YGOSharp.OCGWrapper 제외 + WindBotCompat.dll 참조,
+        /// Roslyn 재시도, 타임아웃·비동기 스트림 읽기, D: 우선 임시 경로)을 사용한다.</para>
         /// </summary>
         public static Result Verify(WindBotProject? project, string source, string className)
         {
@@ -41,22 +43,36 @@ namespace WindBotAIEditor.Services
             if (project == null) { r.Items.Add(new Diag { Code = "VERIFIER", Message = "WindBot 폴더가 열려 있지 않습니다" }); return r; }
             if (!File.Exists(project.ExecutorBaseDll)) { r.Items.Add(new Diag { Code = "VERIFIER", Message = "ExecutorBase.dll 이 없습니다" }); return r; }
 
-            var dir = Path.Combine(Path.GetTempPath(), "wbverify-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            var srcText = source ?? "";
+            var isCompatBuild = srcText.Contains("CompatDefaultExecutor", StringComparison.Ordinal);
+            string? compatDll = null;
+            if (isCompatBuild)
+            {
+                compatDll = ResolveCompatDll(project);
+                if (compatDll == null)
+                {
+                    r.Items.Add(new Diag { Code = "VERIFIER", Message = "WindBotCompat.dll 을 찾지 못했습니다 (compat\\WindBotCompat.dll)" });
+                    return r;
+                }
+            }
+
+            var dir = PluginBuilder.CreateTempWorkDir("wbverify");
             try
             {
                 Directory.CreateDirectory(dir);
                 var srcPath = Path.Combine(dir, className + ".cs");
                 var outPath = Path.Combine(dir, className + ".dll");
-                File.WriteAllText(srcPath, source ?? "", new UTF8Encoding(false));
+                File.WriteAllText(srcPath, srcText, new UTF8Encoding(false));
 
                 var args = new StringBuilder();
-                args.Append("/nologo /target:library /platform:x86 ");
+                args.Append("/nologo /target:library /platform:x86 /optimize+ ");
                 args.Append($"/out:\"{outPath}\" ");
                 args.Append($"/reference:\"{project.ExecutorBaseDll}\" ");
-                if (File.Exists(project.YgoSharpOcgDll)) args.Append($"/reference:\"{project.YgoSharpOcgDll}\" ");
+                // B-70: 호환 모드에서는 YGOSharp.OCGWrapper.dll 을 참조하지 않는다 (PluginBuilder 와 동일)
+                if (!isCompatBuild && File.Exists(project.YgoSharpOcgDll)) args.Append($"/reference:\"{project.YgoSharpOcgDll}\" ");
                 if (File.Exists(project.YgoSharpNetDll)) args.Append($"/reference:\"{project.YgoSharpNetDll}\" ");
-                if (File.Exists(project.WindBotExe)) args.Append($"/reference:\"{project.WindBotExe}\" ");
                 args.Append("/reference:System.Runtime.Serialization.dll ");
+                if (compatDll != null) args.Append($"/reference:\"{compatDll}\" ");
                 args.Append($"\"{srcPath}\"");
 
                 var psi = new ProcessStartInfo
@@ -72,15 +88,47 @@ namespace WindBotAIEditor.Services
                     StandardErrorEncoding = Encoding.UTF8
                 };
 
-                using var p = Process.Start(psi);
-                if (p == null) { r.Items.Add(new Diag { Code = "VERIFIER", Message = "csc 실행 실패" }); return r; }
-                var stdout = p.StandardOutput.ReadToEnd();
-                var stderr = p.StandardError.ReadToEnd();
-                p.WaitForExit();
-                var log = (stdout + "\n" + stderr).Trim();
+                if (!File.Exists(PluginBuilder.CscPath))
+                {
+                    r.Items.Add(new Diag { Code = "VERIFIER", Message = "csc.exe 를 찾을 수 없습니다: " + PluginBuilder.CscPath });
+                    return r;
+                }
+
+                var run = PluginBuilder.RunCsc(psi);
+                var log = run.Log ?? "";
                 r.Raw = log;
-                r.Ok = p.ExitCode == 0 && File.Exists(outPath);
+                r.Ok = !run.TimedOut && run.ExitCode == 0 && File.Exists(outPath);
                 if (!r.Ok) Parse(log, srcPath, r.Items);
+
+                // 호환 빌드(CompatDefaultExecutor)일 때만 Roslyn(C# 7.3) 으로 재시도 — 일반 빌드는 C#5 엄격 검증 유지
+                if (!r.Ok && !run.TimedOut && isCompatBuild)
+                {
+                    var rosRefs = new List<string>(RoslynBuilder.FrameworkRefs());
+                    rosRefs.Add(project.ExecutorBaseDll);
+                    if (!isCompatBuild && File.Exists(project.YgoSharpOcgDll)) rosRefs.Add(project.YgoSharpOcgDll);
+                    if (File.Exists(project.YgoSharpNetDll)) rosRefs.Add(project.YgoSharpNetDll);
+                    if (compatDll != null) rosRefs.Add(compatDll);
+
+                    var stagedPath = outPath + ".roslyn.tmp.dll";
+                    if (RoslynBuilder.TryBuild(new[] { srcPath }, rosRefs, stagedPath, className, out var rosLog))
+                    {
+                        r.Ok = true;
+                        r.Items.Clear();
+                        r.Raw = r.Raw + Environment.NewLine + "— csc(C#5) 실패 → Roslyn(C# 7.3) 로 검증했습니다 —" + Environment.NewLine + rosLog;
+                    }
+                    else
+                    {
+                        try { if (File.Exists(stagedPath)) File.Delete(stagedPath); } catch { }
+                        r.Raw = r.Raw + Environment.NewLine + "— Roslyn 재시도 실패 —" + Environment.NewLine + rosLog;
+                        if (r.Items.Count == 0)
+                        {
+                            var first = (rosLog ?? "").Split('\n');
+                            var msg = first.Length > 0 ? first[0].Trim() : "Roslyn 검증 실패";
+                            r.Items.Add(new Diag { Code = "VERIFIER", Message = string.IsNullOrWhiteSpace(msg) ? "Roslyn 검증 실패" : msg });
+                        }
+                    }
+                }
+
                 if (!r.Ok && r.Items.Count == 0)
                     r.Items.Add(new Diag { Code = "VERIFIER", Message = string.IsNullOrWhiteSpace(log) ? "csc 실패(로그 없음)" : log.Split('\n')[0] });
             }
@@ -93,6 +141,21 @@ namespace WindBotAIEditor.Services
                 try { Directory.Delete(dir, true); } catch { }
             }
             return r;
+        }
+
+        /// <summary>호환 빌드용 WindBotCompat.dll — WindBot 폴더에 있으면 그것, 없으면 앱 compat 폴더의 원본.</summary>
+        private static string? ResolveCompatDll(WindBotProject project)
+        {
+            try
+            {
+                var baseDir = Path.GetDirectoryName(project.ExecutorBaseDll) ?? project.Root;
+                var target = Path.Combine(baseDir, "WindBotCompat.dll");
+                if (File.Exists(target)) return target;
+                var source = Path.Combine(AppContext.BaseDirectory, "compat", "WindBotCompat.dll");
+                if (File.Exists(source)) return source;
+            }
+            catch { }
+            return null;
         }
 
         /// <summary>`파일(줄,열): error CSxxxx: 메시지` 형태를 파싱</summary>

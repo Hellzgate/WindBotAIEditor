@@ -40,6 +40,7 @@ namespace WindBotAIEditor.Services
             "enemyHighestDefense" => 3,
             "lowestLevel" => 4,
             "codeMatch" => 5,
+            "finish" => 6,
             _ => 0
         };
 
@@ -89,19 +90,51 @@ namespace WindBotAIEditor.Services
 
         public static string Generate(AiProfile p)
         {
+            // P2-1: 정적 가변 상태(_aliasesOn/_aliasMemo/Warnings)를 호출별 인스턴스 컨텍스트로 분리.
+            //   public static API 와 Warnings 속성은 호환 유지한다 (마지막 Generate 결과를 복사).
+            var ctx = new GeneratorContext(p != null && p.SameNameAliases);
+            var prev = _generatorContext;
+            _generatorContext = ctx;
+            try
+            {
+                var src = GenerateCore(p, ctx);
+                lock (Warnings)
+                {
+                    Warnings.Clear();
+                    Warnings.AddRange(ctx.Warnings);
+                }
+                return src;
+            }
+            finally
+            {
+                _generatorContext = prev;
+            }
+        }
+
+        private static string GenerateCore(AiProfile p, GeneratorContext ctx)
+        {
             var cls = ClassName(p.Engine);
             var sb = new StringBuilder();
 
             // ---- B-12: 같은 이름 카드(대체 일러/재록) 별칭 ----
-            Warnings.Clear();
-            _aliasMemo.Clear();
-            _aliasesOn = p.SameNameAliases;
-            if (_aliasesOn && !CardDatabase.Instance.IsOpen)
-                Warnings.Add("카드 DB 가 열려 있지 않아 같은 이름 카드를 해석하지 못했습니다 (카드 자기 자신만 판정)");
+            if (ctx.AliasesOn && !CardDatabase.Instance.IsOpen)
+                ctx.Warnings.Add("카드 DB 가 열려 있지 않아 같은 이름 카드를 해석하지 못했습니다 (카드 자기 자신만 판정)");
             var aliasGroups = AliasGroupsOf(p);
 
-            var actions = p.Actions.OrderBy(a => a.Priority).ToList();
+            var actions = (p.Actions ?? new List<ActionRule>()).Where(a => a != null).OrderBy(a => a.Priority).ToList();
             var choices = (p.Choices ?? new List<ChoiceRule>()).Where(c => c != null).OrderBy(c => c.Priority).ToList();
+
+            // P1-9: 안정 RuleId — 명시값이 있으면 그대로, 없으면 규칙 내용 해시로 결정적 ID 생성
+            var actionIds = new Dictionary<ActionRule, string>();
+            foreach (var a in actions) actionIds[a] = RuleIdOf("a", a.RuleId, ActionSignature(a));
+            var choiceIds = new Dictionary<ChoiceRule, string>();
+            foreach (var c in choices) choiceIds[c] = RuleIdOf("c", c.RuleId, ChoiceSignature(c));
+            var forbidIds = new Dictionary<ForbidRule, string>();
+            foreach (var f in (p.Forbids ?? new List<ForbidRule>()))
+                if (f != null) forbidIds[f] = RuleIdOf("f", f.RuleId, ForbidSignature(f));
+
+            // P1-9: JSONL 모드이면 debugEffectLog 없이도 핵심 로그를 생성한다
+            bool debugLog = p.DebugEffectLog || p.DebugLogJsonl;
 
             // 단일 결과 콜백(SelectYesNo/Option/Announce/Place/Position)은 우선순위 순서로 조건을 검사한다 (B-6)
             var yesNoRules = choices.Where(c => c.On == "SelectYesNo").ToList();
@@ -117,17 +150,18 @@ namespace WindBotAIEditor.Services
             var routePickRules = choices.Where(c => c.Pick == "routeNext").ToList();
             //   같은 이름 카드(별칭) 판정 헬퍼가 생성되는지 여부 — Pick/헬퍼가 이를 맞춰 쓴다
             bool useAliasForPick = choices.Any(ch => ch != null && ch.Pick == "codeMatch" && ch.Card > 0);
-            // B-22: 제외 카드(excludeCards)가 있는 SelectCard 규칙 — 정책과 무관하게 후보를 먼저 거른다
+            // B-22 / P1-7: 제외 카드(excludeCards)가 있는 목록형 콜백 규칙 — 정책과 무관하게 후보를 먼저 거른다
+            //   (SelectCard 뿐 아니라 SelectSum / *Material / PendulumSummon / CardSorting / SelectUnselect 포함)
             //   (우선순위 순서 = ExcludeCodes_<n> 번호, 중복 정의 방지 위해 참조 중복 제거)
             var excludePickRules = new List<ChoiceRule>();
             foreach (var c in choices)
             {
-                if (c.On != "SelectCard") continue;
+                if (!IsListCallback(c.On)) continue;
                 if (c.ExcludeCards == null || !c.ExcludeCards.Any(id => id > 0)) continue;
                 if (!excludePickRules.Contains(c)) excludePickRules.Add(c);
             }
 
-            var forbids = (p.Forbids ?? new List<ForbidRule>()).OrderBy(f => f.Priority)
+            var forbids = (p.Forbids ?? new List<ForbidRule>()).Where(f => f != null).OrderBy(f => f.Priority)
                 // B-26: 테마 일반소환·세트 금지는 카드 ID 없이 테마로만 지정한다
                 .Where(f => f.Card > 0 || f.Action == "ChainLimit" || (f.Action == "SummonSetTheme" && f.ThemeCode > 0)).ToList();
             var triggers = (p.Triggers ?? new List<FinishTrigger>()).OrderBy(t => t.Priority).ToList();
@@ -140,6 +174,7 @@ namespace WindBotAIEditor.Services
             bool hasSecondRoute = secondSets.Any(s => RouteSteps(s).Count > 0);
             // 후공 트랙이 비어 있으면 선공 트랙을 그대로 쓴다 (B-4 동작 유지)
             bool secondUsesFirst = hasFirstRoute && !hasSecondRoute;
+            bool emitsSecondRoutePre = hasSecondRoute || secondUsesFirst;
             bool hasAnyRoute = hasFirstRoute || hasSecondRoute;
             // B-73: 루트 순서 강제 — ① 행동에 RoutePending 게이트를 붙인다 (루트 없음/옵션 OFF → 0줄)
             bool routeGate = hasAnyRoute && p.RouteAuthoritative;
@@ -208,7 +243,26 @@ namespace WindBotAIEditor.Services
                 || forbids.Any(f => (f.Conditions ?? new List<Condition>()).Any(cc => cc.Kind == "myCardActivatedThisTurn"))
                 || choices.Any(ch => (ch.Conditions ?? new List<Condition>()).Any(cc => cc.Kind == "myCardActivatedThisTurn"));
 
-            sb.AppendLine("// WindBot AI Editor — rule-generated executor (schema v11)");
+            // P1-5 / P1-6 / P2-1: 조건 목록을 조기에 한 번만 모아 헬퍼 필요 여부 판정에 쓴다
+            var allConds = new List<Condition>();
+            foreach (var a in actions) allConds.AddRange(a.Conditions ?? new List<Condition>());
+            foreach (var f in forbids) allConds.AddRange(f.Conditions ?? new List<Condition>());
+            foreach (var c in choices) allConds.AddRange(c.Conditions ?? new List<Condition>());
+            foreach (var set in firstSets.Concat(secondSets))
+            {
+                if (set == null) continue;
+                allConds.AddRange(set.Conditions ?? new List<Condition>());
+                foreach (var st in RouteSteps(set))
+                    foreach (var o in OptionsOf(st))
+                        allConds.AddRange(o.Conditions ?? new List<Condition>());
+            }
+            // P1-6: 내 효과 OPT 추적 — OncePerTurnKey 가 있는 행동 또는 myEffectActivatedThisTurn 조건
+            bool needOptTracking = allConds.Any(c => c.Kind == "myEffectActivatedThisTurn")
+                || actions.Any(a => !string.IsNullOrWhiteSpace(a.OncePerTurnKey));
+            // P1-5: 덱 잔량 조건 헬퍼
+            bool needDeckHas = allConds.Any(c => c.Kind == "hasInDeck" || c.Kind == "deckCardCount");
+
+            sb.AppendLine("// WindBot AI Editor — rule-generated executor (schema v" + AiProfile.CurrentSchemaVersion + ")");
             sb.AppendLine("// engine : " + cls);
             if (!string.IsNullOrWhiteSpace(p.Description))
                 sb.AppendLine("// note   : " + OneLine(p.Description));
@@ -268,8 +322,11 @@ namespace WindBotAIEditor.Services
                 var earlyActs = actions.Where(x => x.AlwaysFirst).ToList();
                 foreach (var ea in earlyActs)
                 {
+                    var eaId = actionIds.TryGetValue(ea, out var eaIdv) ? eaIdv : "";
                     if (!string.IsNullOrWhiteSpace(ea.Note))
-                        sb.AppendLine("            // " + OneLine(ea.Note) + "   [P" + ea.Priority + "·우선]");
+                        sb.AppendLine("            // " + OneLine(ea.Note) + "   [P" + ea.Priority + "·우선] [id=" + OneLine(eaId) + "]");
+                    else
+                        sb.AppendLine("            // [id=" + OneLine(eaId) + "] [P" + ea.Priority + "·우선]");
                     var eids = ea.Card > 0 ? AliasIds(ea.Card) : new int[0];
                     if (ea.Card <= 0)
                     {
@@ -317,8 +374,11 @@ namespace WindBotAIEditor.Services
             foreach (var a in actions)
             {
                 if (a.AlwaysFirst) continue;   // 2026-11-03: 루트보다 먼저 등록하는 액션(별도 배출)
+                var aId = actionIds.TryGetValue(a, out var aIdv) ? aIdv : "";
                 if (!string.IsNullOrWhiteSpace(a.Note))
-                    sb.AppendLine("            // " + OneLine(a.Note) + "   [P" + a.Priority + "]");
+                    sb.AppendLine("            // " + OneLine(a.Note) + "   [P" + a.Priority + "] [id=" + OneLine(aId) + "]");
+                else
+                    sb.AppendLine("            // [id=" + OneLine(aId) + "] [P" + a.Priority + "]");
                 var cardIds = a.Card > 0 ? AliasIds(a.Card) : new int[0];
                 if (cardIds.Count > 1)   // B-12: 별칭마다 1개씩 등록
                     sb.AppendLine("            //   같은 이름 카드 " + cardIds.Count + "개: " + string.Join(", ", cardIds.Select(x => x.ToString()).ToArray()));
@@ -335,7 +395,7 @@ namespace WindBotAIEditor.Services
 
             // ---- 자유 플레이 ----
             if (p.FreePlay)
-                EmitFreePlay(sb, actions, triggers, stopOthers, p.DebugEffectLog, effectBlocks.Count > 0,
+                EmitFreePlay(sb, actions, triggers, stopOthers, debugLog, effectBlocks.Count > 0,
                     forbidSummon.Count > 0, forbidNoUse.Count > 0,
                     p.FreePlaySetSpell, p.FreePlaySetSpellKind, p.FreePlaySetSpellExclude, needTributeGuard,
                     forbidThemeSummon.Count > 0, tributeGuardExcept);
@@ -395,12 +455,26 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("        private static System.IO.StreamWriter _logWriter;");
                 sb.AppendLine("        private static bool _logOff;");
                 sb.AppendLine("        private static int _logFail;");
+                sb.AppendLine("        // P1-9: JSONL 로그 모드 (프로필 debugLogJsonl) — 기계 판독용 한 줄 JSON");
+                sb.AppendLine("        private static readonly bool _logJsonl = " + (p.DebugLogJsonl ? "true" : "false") + ";");
+                sb.AppendLine("        private static string JsonEsc(string s)");
+                sb.AppendLine("        {");
+                sb.AppendLine("            if (s == null) return \"\";");
+                sb.AppendLine("            return s.Replace(\"\\\\\", \"\\\\\\\\\").Replace(\"\\\"\", \"\\\\\\\"\").Replace(\"\\r\", \"\\\\r\").Replace(\"\\n\", \"\\\\n\").Replace(\"\\t\", \"\\\\t\");");
+                sb.AppendLine("        }");
                 sb.AppendLine("        // 2026-10-30: 판정 시점 상태 — 조건(턴/페이즈/체인) 검증용");
                 sb.AppendLine("        private string StateStr()");
                 sb.AppendLine("        {");
                 sb.AppendLine("            int ph = (int)Duel.Phase;");
                 sb.AppendLine("            int cn = (Duel.CurrentChain == null) ? 0 : Duel.CurrentChain.Count;");
-                sb.AppendLine("            return \" turn=\" + Duel.Turn.ToString() + \" phase=\" + ph.ToString() + \" my=\" + Duel.Player.ToString() + \" chainN=\" + cn.ToString();");
+                {
+                    var stateRet = "\" turn=\" + Duel.Turn.ToString() + \" phase=\" + ph.ToString() + \" my=\" + Duel.Player.ToString() + \" chainN=\" + cn.ToString()";
+                    if (hasFirstRoute)
+                        stateRet += " + \" routeFirst=\" + _routeSetFirst.ToString() + \" step=\" + _routeStep.ToString()";
+                    if (emitsSecondRoutePre)
+                        stateRet += " + \" routeSecond=\" + _routeSetSecond.ToString() + \" step2=\" + _routeStepSecond.ToString()";
+                    sb.AppendLine("            return " + stateRet + ";");
+                }
                 sb.AppendLine("        }");
                 sb.AppendLine();
                 sb.AppendLine("        private static void LogLine(string msg)");
@@ -544,10 +618,16 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("        }");
                 sb.AppendLine();
                 // 2026-11-02 (C-1): 어느 규칙이 매칭됐는지 1줄 — 진단 시간 단축
-                sb.AppendLine("        // 2026-11-02: 규칙 매칭 로그 (rule = 그 콜백의 규칙 순번, 0 = 폴백)");
-                sb.AppendLine("        private static void LogHit(int rule, string pick, int whenCard)");
+                // P1-9: 안정 ruleId 포함 + _logJsonl 이면 JSONL 한 줄
+                sb.AppendLine("        // 2026-11-02: 규칙 매칭 로그 (rule = 그 콜백의 규칙 순번, 0 = 폴백) — P1-9: 안정 ruleId + JSONL");
+                sb.AppendLine("        private static void LogHit(string ruleId, int rule, string pick, int whenCard)");
                 sb.AppendLine("        {");
-                sb.AppendLine("            LogLine(\"[AI-EDITOR] hit rule=\" + rule.ToString() + \" pick=\" + pick + (whenCard > 0 ? \" whenCard=\" + whenCard.ToString() : \"\"));");
+                sb.AppendLine("            if (_logJsonl)");
+                sb.AppendLine("            {");
+                sb.AppendLine("                LogLine(\"{\\\"ts\\\":\\\"\" + DateTime.Now.ToString(\"yyyy-MM-ddTHH:mm:ss\") + \"\\\",\\\"type\\\":\\\"hit\\\",\\\"ruleId\\\":\\\"\" + JsonEsc(ruleId) + \"\\\",\\\"rule\\\":\" + rule.ToString() + \",\\\"pick\\\":\\\"\" + JsonEsc(pick) + \"\\\",\\\"whenCard\\\":\" + whenCard.ToString() + \"}\");");
+                sb.AppendLine("                return;");
+                sb.AppendLine("            }");
+                sb.AppendLine("            LogLine(\"[AI-EDITOR] hit rule=\" + rule.ToString() + \" ruleId=\" + ruleId + \" pick=\" + pick + (whenCard > 0 ? \" whenCard=\" + whenCard.ToString() : \"\"));");
                 sb.AppendLine("        }");
                 sb.AppendLine();
                 sb.AppendLine("        // B-27: SelectCard 결과 로그 (누가/몇 장/힌트/무엇을 골랐는지)");
@@ -585,6 +665,25 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("                    if (chainStr.Length > 0) chainStr += \",\";");
             sb.AppendLine("                    chainStr += lc.Id.ToString();");
             sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            if (_logJsonl)   // P1-9: 후보별 disabled/resistant/faceup 상태 포함 JSONL");
+            sb.AppendLine("            {");
+            sb.AppendLine("                string cand = \"\";");
+            sb.AppendLine("                if (cards != null)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    for (int ci3 = 0; ci3 < cards.Count; ci3++)");
+            sb.AppendLine("                    {");
+            sb.AppendLine("                        ClientCard c3 = cards[ci3];");
+            sb.AppendLine("                        if (c3 == null) continue;");
+            sb.AppendLine("                        bool cdis = c3.IsDisabled();");
+            sb.AppendLine("                        bool cres = (c3.Data != null && (c3.Data.Type & 0x1) != 0) ? (c3.IsMonsterInvincible() || c3.IsShouldNotBeTarget() || c3.IsShouldNotBeMonsterTarget()) : (c3.Data != null && (c3.Data.Type & 0x6) != 0 && c3.IsShouldNotBeSpellTrapTarget());");
+            sb.AppendLine("                        bool cface = c3.IsFaceup();");
+            sb.AppendLine("                        if (cand.Length > 0) cand += \",\";");
+            sb.AppendLine("                        cand += \"{\\\"id\\\":\" + c3.Id.ToString() + \",\\\"disabled\\\":\" + (cdis ? \"true\" : \"false\") + \",\\\"resistant\\\":\" + (cres ? \"true\" : \"false\") + \",\\\"faceup\\\":\" + (cface ? \"true\" : \"false\") + \"}\";");
+            sb.AppendLine("                    }");
+            sb.AppendLine("                }");
+            sb.AppendLine("                LogLine(\"{\\\"ts\\\":\\\"\" + DateTime.Now.ToString(\"yyyy-MM-ddTHH:mm:ss\") + \"\\\",\\\"type\\\":\\\"select\\\",\\\"card\\\":\\\"\" + (Card != null ? Card.Id.ToString() : \"-\") + \"\\\",\\\"min\\\":\" + min.ToString() + \",\\\"max\\\":\" + max.ToString() + \",\\\"hint\\\":\" + hint.ToString() + \",\\\"n\\\":\" + (cards != null ? cards.Count : 0) + \",\\\"cards\\\":[\" + cids + \"],\\\"candidates\\\":[\" + cand + \"],\\\"dis\\\":\" + disN.ToString() + \",\\\"fdis\\\":\" + fdis.ToString() + \",\\\"chain\\\":[\" + chainStr + \"],\\\"picked\\\":[\" + ids + \"],\\\"state\\\":\\\"\" + JsonEsc(StateStr()) + \"\\\"}\");");
+            sb.AppendLine("                return;");
             sb.AppendLine("            }");
             sb.AppendLine("            LogLine(\"[AI-EDITOR] select card=\" + (Card != null ? Card.Id.ToString() : \"-\")");
             sb.AppendLine("                + \" min=\" + min.ToString() + \" max=\" + max.ToString() + \" hint=\" + hint.ToString() + \" n=\" + (cards != null ? cards.Count : 0) + \" cards=[\" + cids + \"] dis=\" + disN.ToString() + \" fdis=\" + fdis.ToString()");
@@ -828,7 +927,7 @@ namespace WindBotAIEditor.Services
             }
             // ---- 상태 필드 / OnChaining / OnNewTurn ----
             bool emitsSecondRoute = hasSecondRoute || secondUsesFirst;
-            if (opps.Count > 0 || hasAnyRoute || avoidColumnCard > 0 || needEffectUsed || needActivatedThisTurn)
+            if (opps.Count > 0 || hasAnyRoute || avoidColumnCard > 0 || needEffectUsed || needActivatedThisTurn || needOptTracking)
             {
                 sb.AppendLine();
                 foreach (var o in opps)
@@ -870,6 +969,39 @@ namespace WindBotAIEditor.Services
                     sb.AppendLine("            for (int i = 0; i < _usedActivated.Count; i++) if (_usedActivated[i] == code) return true;");
                     sb.AppendLine("            return false;");
                     sb.AppendLine("        }");
+                }
+                if (needOptTracking)
+                {
+                    // P1-6: 내 효과 1턴 1회(OPT) 추적.
+                    //   ExecutorBase 41.0.2 에는 OnChainSolved/OnChainNegated 가상 메서드가 없어
+                    //   OnChaining(발동 기록) + OnNewTurn(초기화)으로 추적하고, 같은 이름의 훅 메서드도 열어 둔다.
+                    sb.AppendLine("        // P1-6: 내 효과 OPT 추적 — OncePerTurnKey / myEffectActivatedThisTurn");
+                    sb.AppendLine("        private readonly List<string> _optUsedKeys = new List<string>();");
+                    sb.AppendLine("        private readonly List<int> _optUsedCards = new List<int>();");
+                    sb.AppendLine("        private void MarkOptUsed(string key)");
+                    sb.AppendLine("        {");
+                    sb.AppendLine("            if (key == null || key.Length == 0) return;");
+                    sb.AppendLine("            if (!_optUsedKeys.Contains(key)) _optUsedKeys.Add(key);");
+                    sb.AppendLine("        }");
+                    sb.AppendLine("        private bool IsOptUsed(string key)");
+                    sb.AppendLine("        {");
+                    sb.AppendLine("            if (key == null || key.Length == 0) return false;");
+                    sb.AppendLine("            return _optUsedKeys.Contains(key);");
+                    sb.AppendLine("        }");
+                    sb.AppendLine("        private void MarkOptCard(int code)");
+                    sb.AppendLine("        {");
+                    sb.AppendLine("            if (code <= 0) return;");
+                    sb.AppendLine("            if (!_optUsedCards.Contains(code)) _optUsedCards.Add(code);");
+                    sb.AppendLine("        }");
+                    sb.AppendLine("        private bool IsOptCardUsed(int code)");
+                    sb.AppendLine("        {");
+                    sb.AppendLine("            return _optUsedCards.Contains(code);");
+                    sb.AppendLine("        }");
+                    sb.AppendLine("        // OnChainSolved/OnChainNegated 기반 확정·롤백 훅 (구베이스에서는 OnChaining 기록 + OnNewTurn 초기화로 동작)");
+                    sb.AppendLine("        public void OnChainSolved(int chainIndex) { OnChainSolvedOpt(chainIndex); }");
+                    sb.AppendLine("        public void OnChainNegated(int chainIndex) { OnChainNegatedOpt(chainIndex); }");
+                    sb.AppendLine("        private void OnChainSolvedOpt(int chainIndex) { }");
+                    sb.AppendLine("        private void OnChainNegatedOpt(int chainIndex) { }");
                 }
                 sb.AppendLine();
 
@@ -916,7 +1048,7 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("        }");
                 sb.AppendLine();
             }
-                if (opps.Count > 0 || avoidColumnCard > 0 || needEffectUsed || hasAnyRoute || needActivatedThisTurn)
+                if (opps.Count > 0 || avoidColumnCard > 0 || needEffectUsed || hasAnyRoute || needActivatedThisTurn || needOptTracking)
                 {
                     sb.AppendLine("        public override void OnChaining(int player, ClientCard card)");
                     sb.AppendLine("        {");
@@ -947,12 +1079,26 @@ namespace WindBotAIEditor.Services
                         sb.AppendLine("            // 2026-11-02 (E): 내가 발동한 카드도 기록 — 묘지로 간 뒤 '이미 쓴 카드'를 다시 단계로 잡지 않게");
                         sb.AppendLine("            if (card != null && player == 0) MarkMyActivated(card);");
                     }
+                    if (needOptTracking)
+                    {
+                        sb.AppendLine("            // P1-6: 내 카드 발동 기록 — OPT 조건(myEffectActivatedThisTurn) 및 OncePerTurnKey 카드 매핑");
+                        sb.AppendLine("            if (player == 0 && card != null)");
+                        sb.AppendLine("            {");
+                        sb.AppendLine("                MarkOptCard(card.Id);");
+                        foreach (var a in actions)
+                        {
+                            if (string.IsNullOrWhiteSpace(a.OncePerTurnKey)) continue;
+                            if (a.Card <= 0) continue;
+                            sb.AppendLine("                if (" + IsCodeOr("card", a.Card) + ") MarkOptUsed(\"" + CsStr(a.OncePerTurnKey.Trim()) + "\");");
+                        }
+                        sb.AppendLine("            }");
+                    }
                     sb.AppendLine("            base.OnChaining(player, card);");
                     sb.AppendLine("        }");
                     sb.AppendLine();
                 }
 
-                if (opps.Count > 0 || hasAnyRoute || needEffectUsed || needActivatedThisTurn)
+                if (opps.Count > 0 || hasAnyRoute || needEffectUsed || needActivatedThisTurn || needOptTracking)
                 {
                     sb.AppendLine("        public override void OnNewTurn()");
                     sb.AppendLine("        {");
@@ -969,6 +1115,7 @@ namespace WindBotAIEditor.Services
                         sb.AppendLine("            _routeStepSecond = 0;  // 후공 루트 처음부터");
                     }
                     if (needEffectUsed) sb.AppendLine("            _usedEffectKeys.Clear();   // 새 턴 — 효과 사용 기록 초기화");
+                    if (needOptTracking) sb.AppendLine("            _optUsedKeys.Clear(); _optUsedCards.Clear();   // P1-6: 새 턴 — 내 효과 OPT 기록 초기화");
                     if (hasAnyRoute || needActivatedThisTurn)
                     {
                         sb.AppendLine("            _usedActivated.Clear();    // 새 턴 — 내 발동 기록 초기화");
@@ -1135,7 +1282,14 @@ namespace WindBotAIEditor.Services
                 .OrderBy(c => c.Priority)
                 .ToList();
 
-            var callbacks = new HashSet<string>(listChoices.Select(c => c.On));
+            // P1-4: SelectUnselect 는 WindBot 이 OnSelectCard(min=0/1, max=1, hint)로 라우팅하므로
+            //   SelectCard 콜백 규칙 목록에 합친다 (중복 OnSelectCard 오버라이드 방지).
+            var callbacks = new HashSet<string>();
+            foreach (var c in listChoices)
+            {
+                var ecb = EffectiveCallback(c.On);
+                if (!callbacks.Contains(ecb)) callbacks.Add(ecb);
+            }
             if (forbidTarget.Count > 0 || forbidNoTargetField.Count > 0 || forbidNoTargetCard.Count > 0 || forbidNoTargetEnemy.Count > 0)
                 callbacks.Add("SelectCard");
             bool needReleaseFilter = forbidRelease.Count > 0;
@@ -1151,7 +1305,7 @@ namespace WindBotAIEditor.Services
             foreach (var cb in callbacks)
             {
                 if (!CallbackSig.TryGetValue(cb, out var sig)) continue;
-                var rulesForCb = listChoices.Where(c => c.On == cb).ToList();
+                var rulesForCb = listChoices.Where(c => EffectiveCallback(c.On) == cb).ToList();
 
                 bool isSelectCard = cb == "SelectCard";
                 bool needProtectFilter = protectExtra && Array.IndexOf(protectCbs, cb) >= 0;
@@ -1165,7 +1319,9 @@ namespace WindBotAIEditor.Services
                 if (rulesForCb.Count == 0 && !needFilter) continue;
 
                 sb.AppendLine();
-                if (isSelectCard && p.DebugEffectLog)
+                if (isSelectCard && rulesForCb.Any(c => c.On == "SelectUnselect"))
+                    sb.AppendLine("        // P1-4: SelectUnselect(MSG_SELECT_UNSELECT_CARD)는 OnSelectCard(min=finishable?0:1, max=1, hint)로 라우팅된다 (OnSelectUnselectCard 가상 메서드 없음)");
+                if (isSelectCard && debugLog)
                 {
                     // B-27: 결과를 파일에도 남기기 위해 얇은 래퍼를 쓴다 (본문은 Core 로 이동)
                     sb.AppendLine("        public override " + sig.ReturnType + " " + sig.Name + "(" + sig.Params + ")");
@@ -1271,9 +1427,38 @@ namespace WindBotAIEditor.Services
                 bool decidedElsewhere = false;   // 무조건 적용되는 규칙을 이미 냈다 → 뒤 규칙은 죽은 코드
                 foreach (var c in rulesForCb)
                 {
-                    // B-22: 제외 카드가 있는 SelectCard 규칙은 **정책과 무관하게** 후보를 먼저 거른다.
+                    string rid = RuleIdLiteral(choiceIds, c);
+                    // P1-9: 명시 RuleId 가 있으면 규칙 위치 주석으로도 남긴다 (디버그 로그 없이도 생성 소스에서 추적 가능)
+                    if (!string.IsNullOrWhiteSpace(c.RuleId))
+                        sb.AppendLine("            // ruleId=" + OneLine(c.RuleId) + " on=" + OneLine(c.On) + " pick=" + OneLine(c.Pick));
+
+                    // P1-4: pick="finish" — min == 0(종료 가능한 공개/다중 선택)일 때 빈 목록을 반환해 조기 완료.
+                    //   RevealLimit > 0 이면 남은 후보 수가 그 값 이하일 때만 완료한다. (SelectUnselect → OnSelectCard 경유)
+                    if (c.Pick == "finish")
+                    {
+                        var fparts = new List<string>();
+                        if (!string.IsNullOrEmpty(sig.MinExpr)) fparts.Add(sig.MinExpr + " == 0");
+                        else fparts.Add("false");
+                        if (c.RevealLimit > 0) fparts.Add("cards != null && cards.Count <= " + c.RevealLimit);
+                        if (c.WhenCard > 0) fparts.Add(WhenCardExpr(c.WhenCard));
+                        var fmc = maxCond(c);
+                        if (fmc.Length > 0) fparts.Add(fmc);
+                        var fhc = hintCond(c);
+                        if (fhc.Length > 0) fparts.Add(fhc);
+                        var fcc = ChoiceGate(c);
+                        if (fcc != null) fparts.Add("(" + fcc + ")");
+                        var fguard = fparts.Count == 1 ? fparts[0] : "(" + string.Join(" && ", fparts) + ")";
+                        string fno = (rulesForCb.IndexOf(c) + 1).ToString();
+                        if (debugLog && isSelectCard)
+                            sb.AppendLine("            if (" + fguard + ") { LogHit(" + rid + ", " + fno + ", \"finish\", " + c.WhenCard + "); return new List<ClientCard>(); }");
+                        else
+                            sb.AppendLine("            if (" + fguard + ") return new List<ClientCard>();");
+                        continue;
+                    }
+
+                    // B-22 / P1-7: 제외 카드가 있는 목록형 콜백 규칙은 **정책과 무관하게** 후보를 먼저 거른다.
                     //   pool 이 min 미만이면 그 규칙을 건너뛰고 다음 규칙/기본 폴백 (억지 선택 금지).
-                    int xi = isSelectCard ? excludePickRules.IndexOf(c) + 1 : 0;
+                    int xi = excludePickRules.IndexOf(c) + 1;
                     string ruleSrc = srcList;
                     if (xi > 0)
                     {
@@ -1283,17 +1468,17 @@ namespace WindBotAIEditor.Services
 
                     // B-29: 내성 몬스터 제외 (WindBot 내장 목록) — 후보가 min 미만이면 이 규칙을 건너뛴다
                     // 2026-11-01: 3상태(auto/on/off) + 전역 기본값 — off 면 전역이 켜져 있어도 제외하지 않는다
-                    bool resistFilter = isSelectCard
-                                        && (c.EffectiveResistantMode == "on"
-                                            || (c.EffectiveResistantMode != "off" && p.SkipResistantGlobal));
+                    // P1-7: SelectCard 외 목록형 콜백은 규칙별 명시(on/off)만 적용한다(구형 동작 보존)
+                    bool resistFilter = c.EffectiveResistantMode == "on"
+                                        || (isSelectCard && c.EffectiveResistantMode != "off" && p.SkipResistantGlobal);
                     if (resistFilter)
                     {
                         ruleSrc = "rs" + (emitted + 1);
                         sb.AppendLine("            IList<ClientCard> " + ruleSrc + " = FilterResistant(" + (xi > 0 ? "pool" + xi : srcList) + ");   // B-29: 내성 몹 제외");
                     }
 
-                    // 2026-10-30: 효과 무효 카드 제외 — 후보가 min 미만이면 이 규칙을 건너뛴다
-                    bool disabledFilter = isSelectCard && c.SkipDisabled;
+                    // 2026-10-30: 효과 무효 카드 제외 — 후보가 min 미만이면 이 규칙을 건너뛴다 (P1-7: 목록형 콜백 공통)
+                    bool disabledFilter = c.SkipDisabled;
                     if (disabledFilter)
                     {
                         string dsSrc = resistFilter ? ruleSrc : (xi > 0 ? "pool" + xi : srcList);
@@ -1301,15 +1486,15 @@ namespace WindBotAIEditor.Services
                         sb.AppendLine("            IList<ClientCard> " + ruleSrc + " = FilterNotDisabled(" + dsSrc + ");   // 무효 카드 제외");
                     }
 
-                    // 2026-10-30: 뒷면 제외 / 앞면만 — 후보가 min 미만이면 이 규칙을 건너뛴다
-                    bool faceDownFilter = isSelectCard && c.SkipFaceDown;
+                    // 2026-10-30: 뒷면 제외 / 앞면만 — 후보가 min 미만이면 이 규칙을 건너뛴다 (P1-7: 목록형 콜백 공통)
+                    bool faceDownFilter = c.SkipFaceDown;
                     if (faceDownFilter)
                     {
                         string fdSrc = (disabledFilter || resistFilter) ? ruleSrc : (xi > 0 ? "pool" + xi : srcList);
                         ruleSrc = "fd" + (emitted + 1);
                         sb.AppendLine("            IList<ClientCard> " + ruleSrc + " = FilterNotFaceDown(" + fdSrc + ");   // 뒷면 카드 제외");
                     }
-                    bool faceUpFilter = isSelectCard && c.OnlyFaceUp;
+                    bool faceUpFilter = c.OnlyFaceUp;
                     if (faceUpFilter)
                     {
                         string fuSrc = (faceDownFilter || disabledFilter || resistFilter) ? ruleSrc : (xi > 0 ? "pool" + xi : srcList);
@@ -1317,8 +1502,8 @@ namespace WindBotAIEditor.Services
                         sb.AppendLine("            IList<ClientCard> " + ruleSrc + " = FilterFaceUp(" + fuSrc + ");   // 앞면만");
                     }
 
-                    // 2026-11-01: 이번 턴 이미 효과를 사용한 상대 몬스터 제외 (뵐러/포영 대상 낭비 방지)
-                    bool effectUsedFilter = isSelectCard && c.SkipEffectUsed;
+                    // 2026-11-01: 이번 턴 이미 효과를 사용한 상대 몬스터 제외 (뵐러/포영 대상 낭비 방지) — P1-7 확장
+                    bool effectUsedFilter = c.SkipEffectUsed;
                     if (effectUsedFilter)
                     {
                         string euSrc = (faceUpFilter || faceDownFilter || disabledFilter || resistFilter) ? ruleSrc : (xi > 0 ? "pool" + xi : srcList);
@@ -1326,8 +1511,8 @@ namespace WindBotAIEditor.Services
                         sb.AppendLine("            IList<ClientCard> " + ruleSrc + " = FilterNotEffectUsed(" + euSrc + ");   // 이번 턴 효과 사용 몬스터 제외");
                     }
 
-                    // B-77 (2026-11-02): 상대 카드만 — 내 카드를 소재/대상으로 쓰지 않게
-                    bool enemyOnlyFilter = isSelectCard && c.OnlyEnemy;
+                    // B-77 (2026-11-02): 상대 카드만 — 내 카드를 소재/대상으로 쓰지 않게 (P1-7 확장)
+                    bool enemyOnlyFilter = c.OnlyEnemy;
                     if (enemyOnlyFilter)
                     {
                         string oeSrc = (effectUsedFilter || faceUpFilter || faceDownFilter || disabledFilter || resistFilter) ? ruleSrc : (xi > 0 ? "pool" + xi : srcList);
@@ -1335,9 +1520,11 @@ namespace WindBotAIEditor.Services
                         sb.AppendLine("            IList<ClientCard> " + ruleSrc + " = FilterEnemyOnly(" + oeSrc + ");   // 상대 카드만");
                     }
 
+                    // min 인자가 없는 콜백(PendulumSummon/CardSorting)은 최소 1장 기준으로 후보 부족을 판정한다
+                    string minCountExpr = string.IsNullOrEmpty(sig.MinExpr) ? "1" : sig.MinExpr;
                     var parts = new List<string>();
-                    if (xi > 0) parts.Add("pool" + xi + ".Count >= min");                          // 후보 부족 → 다음 규칙
-                    if (resistFilter || disabledFilter || faceDownFilter || faceUpFilter || effectUsedFilter || enemyOnlyFilter) parts.Add(ruleSrc + ".Count >= min");   // 필터 후 부족 → 다음 규칙
+                    if (xi > 0) parts.Add("pool" + xi + ".Count >= " + minCountExpr);                          // 후보 부족 → 다음 규칙
+                    if (resistFilter || disabledFilter || faceDownFilter || faceUpFilter || effectUsedFilter || enemyOnlyFilter) parts.Add(ruleSrc + ".Count >= " + minCountExpr);   // 필터 후 부족 → 다음 규칙
                     if (c.WhenCard > 0)
                         // 2026-11-02: routeNext 는 **그 카드 자신의 프롬프트**에서만 (InChain 으로 남의 프롬프트를 가로채지 않게)
                         parts.Add(c.Pick == "routeNext" ? WhenCardExprNoChain(c.WhenCard) : WhenCardExpr(c.WhenCard));
@@ -1350,12 +1537,17 @@ namespace WindBotAIEditor.Services
                     if (PolicyId(c.Pick) == 5 && c.Card > 0)
                         parts.Add(CallOr(x => "HasCode(" + ruleSrc + ", " + x + ")", c.Card));     // 후보에 없으면 다음 규칙으로
 
+                    // v16c: SelectCard 규칙별 선택 장수 상한 — pickMax<=0 이면 기존 max 식 그대로(생성 코드 무변경)
+                    string pickMaxExpr = sig.MaxExpr;
+                    if (isSelectCard && c.PickMax > 0 && !string.IsNullOrEmpty(sig.MaxExpr))
+                        pickMaxExpr = "Math.Max(min, Math.Min(" + sig.MaxExpr + ", " + c.PickMax + "))";
+
                     // B-14: 테마 카드 우선 — 고를 카드가 없으면 다음 규칙으로
                     var themeCall = "";
                     if (c.Pick == "themeMatch")
                     {
                         int ti = themePickRules.IndexOf(c) + 1;
-                        themeCall = $"PickByTheme_{ti}({ruleSrc}, {sig.MaxExpr})";
+                        themeCall = $"PickByTheme_{ti}({ruleSrc}, {pickMaxExpr})";
                         parts.Add($"PickByTheme_{ti}({ruleSrc}, 1).Count > 0");
                     }
 
@@ -1364,7 +1556,7 @@ namespace WindBotAIEditor.Services
                     if (c.Pick == "chainCard")
                     {
                         int ci = chainPickRules.IndexOf(c) + 1;
-                        chainCall = $"PickChainCard_{ci}({ruleSrc}, {sig.MaxExpr})";
+                        chainCall = $"PickChainCard_{ci}({ruleSrc}, {pickMaxExpr})";
                         parts.Add($"PickChainCard_{ci}({ruleSrc}, 1).Count > 0");
                     }
 
@@ -1373,7 +1565,7 @@ namespace WindBotAIEditor.Services
                     if (c.Pick == "routeNext")
                     {
                         int ri = routePickRules.IndexOf(c) + 1;
-                        routeCall = $"PickRouteNext_{ri}({ruleSrc}, {sig.MaxExpr})";
+                        routeCall = $"PickRouteNext_{ri}({ruleSrc}, {pickMaxExpr})";
                         parts.Add($"PickRouteNext_{ri}({ruleSrc}, 1).Count > 0");
                     }
 
@@ -1381,21 +1573,21 @@ namespace WindBotAIEditor.Services
                         ? themeCall
                         : (c.Pick == "chainCard" ? chainCall
                         : (c.Pick == "routeNext" ? routeCall
-                        : $"Pick({ruleSrc}, {sig.MaxExpr}, {PolicyId(c.Pick)}, {c.Card})"));
+                        : $"Pick({ruleSrc}, {pickMaxExpr}, {PolicyId(c.Pick)}, {c.Card})"));
+                    var ruleNo = rulesForCb.IndexOf(c) + 1;
                     if (parts.Count == 0)
                     {
-                        if (p.DebugEffectLog && isSelectCard)
-                            sb.AppendLine($"            {{ LogHit({rulesForCb.IndexOf(c) + 1}, \"{c.Pick}\", {c.WhenCard}); return {call}; }}");
+                        if (debugLog && isSelectCard)
+                            sb.AppendLine($"            {{ LogHit({rid}, {ruleNo}, \"{CsStr(c.Pick)}\", {c.WhenCard}); return {call}; }}");
                         else
                             sb.AppendLine($"            return {call};");
                         decidedElsewhere = true;
                         break;
                     }
                     var guard = parts.Count == 1 ? parts[0] : "(" + string.Join(" && ", parts) + ")";
-                    // 2026-11-02 (C-1): 어느 규칙이 이겼는지 로그 (SelectCard 한정, debugEffectLog ON 일 때만)
-                    var ruleNo = rulesForCb.IndexOf(c) + 1;
-                    if (p.DebugEffectLog && isSelectCard)
-                        sb.AppendLine($"            if ({guard}) {{ LogHit({ruleNo}, \"{c.Pick}\", {c.WhenCard}); return {call}; }}");
+                    // 2026-11-02 (C-1): 어느 규칙이 이겼는지 로그 (SelectCard 한정, debugEffectLog/JSONL ON 일 때만)
+                    if (debugLog && isSelectCard)
+                        sb.AppendLine($"            if ({guard}) {{ LogHit({rid}, {ruleNo}, \"{CsStr(c.Pick)}\", {c.WhenCard}); return {call}; }}");
                     else
                         sb.AppendLine($"            if ({guard}) return {call};");
                     emitted++;
@@ -1408,8 +1600,8 @@ namespace WindBotAIEditor.Services
                         // B-35: 공격 대상 선택(hint=549)은 규칙이 없으면 "이길 수 있는 가장 약한 상대"를 고른다
                         if (isSelectCard)
                             sb.AppendLine("            if (hint == HintMsg.AttackTarget) return PickAttackTarget(" + srcList + ");   // B-35: 공격 대상 기본 정책");
-                        if (p.DebugEffectLog && isSelectCard)
-                            sb.AppendLine("            LogHit(0, \"fallback\", 0);   // 2026-11-02 (C-1): 규칙 미매칭 → 기본 폴백");
+                        if (debugLog && isSelectCard)
+                            sb.AppendLine("            LogHit(\"fallback\", 0, \"fallback\", 0);   // 2026-11-02 (C-1): 규칙 미매칭 → 기본 폴백");
                         sb.AppendLine($"            return Pick({srcList}, {sig.MaxExpr}, 0, 0);   // 남은 규칙 없음 → 목록 순서");
                     }
                     else if (needFilter)
@@ -1445,7 +1637,7 @@ namespace WindBotAIEditor.Services
             }
 
             // B-21: debugEffectLog ON 이면 옵션 콜백 선택 결과를 콘솔에 남긴다 (규칙이 없어 base 로 위임하는 경우도 1회)
-            bool dbgOption = p.DebugEffectLog;
+            bool dbgOption = debugLog;
             if (!p.CompatBase && (optionRules.Count > 0 || dbgOption))
             {
                 sb.AppendLine();
@@ -1472,7 +1664,7 @@ namespace WindBotAIEditor.Services
                     var pick = "options.Count == 0 ? 0 : " + retExpr;
                     if (parts.Count == 0)
                     {
-                        if (dbgOption) sb.AppendLine("            idx = " + pick + ";");
+                        if (dbgOption) sb.AppendLine("            if (idx < 0) idx = " + pick + ";");
                         else
                         {
                             sb.AppendLine("            if (options.Count == 0) return 0;");
@@ -1502,7 +1694,8 @@ namespace WindBotAIEditor.Services
                     sb.AppendLine("                    if (oi > 0) optStr += \",\";");
                     sb.AppendLine("                    optStr += options[oi].ToString();");
                     sb.AppendLine("                }");
-                    sb.AppendLine("            LogLine(\"[AI-EDITOR] option card=\" + (Card != null ? Card.Id.ToString() : \"-\") + \" n=\" + (options != null ? options.Count : 0) + \" opts=[\" + optStr + \"] -> \" + idx.ToString() + StateStr());   // B-27 + 상태");
+                    sb.AppendLine("            if (_logJsonl) LogLine(\"{\\\"ts\\\":\\\"\" + DateTime.Now.ToString(\"yyyy-MM-ddTHH:mm:ss\") + \"\\\",\\\"type\\\":\\\"option\\\",\\\"card\\\":\\\"\" + (Card != null ? Card.Id.ToString() : \"-\") + \"\\\",\\\"n\\\":\" + (options != null ? options.Count : 0) + \",\\\"opts\\\":[\" + optStr + \"],\\\"index\\\":\" + idx.ToString() + \"}\");   // P1-9: JSONL");
+                    sb.AppendLine("            else LogLine(\"[AI-EDITOR] option card=\" + (Card != null ? Card.Id.ToString() : \"-\") + \" n=\" + (options != null ? options.Count : 0) + \" opts=[\" + optStr + \"] -> \" + idx.ToString() + StateStr());   // B-27 + 상태");
                     sb.AppendLine("            return idx;");
                 }
                 else if (!done) sb.AppendLine("            return base.OnSelectOption(options);   // 조건 불충족 → 기본 동작");
@@ -1602,10 +1795,15 @@ namespace WindBotAIEditor.Services
                 bool done = false;
                 foreach (var r in positionRules)
                 {
+                    // 2026-12-28: OnSelectPosition 은 카드 ID(cardId)만 주므로 whenCard 는 cardId 일치(별칭 포함)로 판정한다.
+                    //   이전에는 ChoiceGate(조건)만 봐서 whenCard 를 무시하고 모든 몬스터에 규칙을 적용했다.
+                    var parts = new List<string>();
+                    if (r.WhenCard > 0) parts.Add(IdEqOr("cardId", r.WhenCard));
                     var gate = ChoiceGate(r);
-                    if (gate != null)
+                    if (gate != null) parts.Add(gate);
+                    if (parts.Count > 0)
                     {
-                        sb.AppendLine("            if (" + gate + ")");
+                        sb.AppendLine("            if (" + string.Join(" && ", parts) + ")");
                         sb.AppendLine("            {");
                     }
                     if (string.Equals(r.Position, "defence", StringComparison.OrdinalIgnoreCase))
@@ -1620,7 +1818,7 @@ namespace WindBotAIEditor.Services
                         sb.AppendLine("                if (positions[i] == CardPosition.FaceUpAttack || positions[i] == CardPosition.FaceDownAttack) return (int)positions[i];");
                         sb.AppendLine("            return positions.Count > 0 ? (int)positions[0] : (int)CardPosition.FaceUpAttack;");
                     }
-                    if (gate != null) sb.AppendLine("            }");
+                    if (parts.Count > 0) sb.AppendLine("            }");
                     else { done = true; break; }
                 }
                 if (!done) sb.AppendLine("            return -1;   // 조건 불충족 → 기본 표시형식");
@@ -1628,20 +1826,7 @@ namespace WindBotAIEditor.Services
             }
 
             // ---- 도우미 ----
-            var allConds = new List<Condition>();
-            foreach (var a in actions) allConds.AddRange(a.Conditions ?? new List<Condition>());
-            foreach (var f in forbids) allConds.AddRange(f.Conditions ?? new List<Condition>());
-            // ② 선택 규칙 조건(B-6)도 도우미가 필요할 수 있다
-            foreach (var c in choices) allConds.AddRange(c.Conditions ?? new List<Condition>());
-            // 전개 루트(벌 진입 조건 + 순위 조건)도 도우미가 필요할 수 있다
-            foreach (var set in firstSets.Concat(secondSets))
-            {
-                allConds.AddRange(set.Conditions ?? new List<Condition>());
-                foreach (var st in RouteSteps(set))
-                    foreach (var o in OptionsOf(st))
-                        allConds.AddRange(o.Conditions ?? new List<Condition>());
-            }
-
+            // (allConds 는 GenerateCore 초반에 이미 수집했다 — P1-5/P1-6/P2-1)
             bool needBest = allConds.Any(c => c.Kind == "enemyBestAttack" || c.Kind == "myBestAttack" || c.Kind == "bestAttackDiff");
             bool needBestDefense = allConds.Any(c => c.Kind == "enemyBestDefense" || c.Kind == "bestAttackVsDefenseDiff");   // 2026-11-01
             bool needOnField = allConds.Any(c => c.Kind == "hasOnField") || triggers.Count > 0;
@@ -1681,17 +1866,17 @@ namespace WindBotAIEditor.Services
             bool needMyAct = allConds.Any(c => c.Kind == "myCardActivated" || c.Kind == "myHandActivated");
             bool needPick = listChoices.Count > 0;
 
-            // B-29: 내성 몹 제외 필터가 필요한가 (SelectCard 규칙 중 skipResistant)
-            // 2026-11-01: 전역 ON 이면 SelectCard 규칙 전부(off 제외), 전역 OFF 면 "on" 규칙만
-            bool needResistFilter = p.SkipResistantGlobal
-                ? choices.Any(c => c.On == "SelectCard" && c.EffectiveResistantMode != "off")
-                : choices.Any(c => c.On == "SelectCard" && c.EffectiveResistantMode == "on");
-            // 2026-10-30: 효과 무효 카드 제외 필터가 필요한가 (SelectCard 규칙 중 skipDisabled)
-            bool needDisabledFilter = choices.Any(c => c.On == "SelectCard" && c.SkipDisabled);
-            // 2026-10-30: 뒷면 제외 / 앞면만 (skipFaceDown · onlyFaceUp)
-            bool needFaceDownFilter = choices.Any(c => c.On == "SelectCard" && c.SkipFaceDown);
-            bool needFaceUpFilter = choices.Any(c => c.On == "SelectCard" && c.OnlyFaceUp);
-            bool needEnemyOnlyFilter = choices.Any(c => c.On == "SelectCard" && c.OnlyEnemy);   // B-77 (2026-11-02)
+            // B-29 / P1-7: 내성 몹 제외 필터가 필요한가 (목록형 콜백 전체)
+            //   SelectCard 는 전역 기본값(auto)을 따르고, 그 외 목록형 콜백은 규칙별 명시(on/off)만 적용한다.
+            bool needResistFilter = choices.Any(c => IsListCallback(c.On) && (
+                c.EffectiveResistantMode == "on"
+                || (EffectiveCallback(c.On) == "SelectCard" && c.EffectiveResistantMode != "off" && p.SkipResistantGlobal)));
+            // 2026-10-30: 효과 무효 카드 제외 필터가 필요한가 (P1-7: 목록형 콜백 전체)
+            bool needDisabledFilter = choices.Any(c => IsListCallback(c.On) && c.SkipDisabled);
+            // 2026-10-30: 뒷면 제외 / 앞면만 (skipFaceDown · onlyFaceUp) — P1-7 확장
+            bool needFaceDownFilter = choices.Any(c => IsListCallback(c.On) && c.SkipFaceDown);
+            bool needFaceUpFilter = choices.Any(c => IsListCallback(c.On) && c.OnlyFaceUp);
+            bool needEnemyOnlyFilter = choices.Any(c => IsListCallback(c.On) && c.OnlyEnemy);   // B-77 (2026-11-02)
             // 2026-10-30: 대상 기준 무효 판정 (chainLastDisabled / chainHasDisabled) — 쓰는 것만 배출
             bool needChainLastDisabled = allConds.Any(c => c.Kind == "chainLastDisabled");
             bool needChainHasDisabled = allConds.Any(c => c.Kind == "chainHasDisabled");
@@ -2022,16 +2207,17 @@ namespace WindBotAIEditor.Services
                 "            }",
                 "            return false;"));
             if (needSetcode) EmitHasSetcodeHelper(sb);
-            if (needResistFilter) EmitResistFilterHelper(sb, p.DebugEffectLog);
-            if (needDisabledFilter) EmitDisabledFilterHelper(sb, p.DebugEffectLog);
-            if (needFaceDownFilter || needFaceUpFilter || needEnemyOnlyFilter) EmitFaceFilterHelpers(sb, needFaceDownFilter, needFaceUpFilter, needEnemyOnlyFilter, p.DebugEffectLog);   // 2026-10-30 (B-77 상대만)
-            if (needEffectUsed) EmitEffectUsedHelpers(sb, p.DebugEffectLog);   // 2026-11-01: 이번 턴 효과 사용 몬스터
+            if (needResistFilter) EmitResistFilterHelper(sb, debugLog);
+            if (needDisabledFilter) EmitDisabledFilterHelper(sb, debugLog);
+            if (needFaceDownFilter || needFaceUpFilter || needEnemyOnlyFilter) EmitFaceFilterHelpers(sb, needFaceDownFilter, needFaceUpFilter, needEnemyOnlyFilter, debugLog);   // 2026-10-30 (B-77 상대만)
+            if (needEffectUsed) EmitEffectUsedHelpers(sb, debugLog);   // 2026-11-01: 이번 턴 효과 사용 몬스터
             if (needChainLastDisabled || needChainHasDisabled) EmitChainDisabledHelpers(sb, needChainLastDisabled, needChainHasDisabled);   // 2026-10-30
             if (needChainLastMonster) EmitChainLastMonsterHelper(sb);   // 2026-11-01: 체인 마지막 = 상대 필드 몬스터
             if (needPick) EmitAttackTargetHelper(sb);   // B-35: 공격 대상 기본 정책
             if (needTheme) EmitThemeHelpers(sb, needThemeMonster);
             if (needThemeExcept) EmitThemeExceptHelpers(sb);   // B-32
             if (needExtraHas) EmitExtraHasHelper(sb);
+            if (needDeckHas) EmitDeckHasHelpers(sb);   // P1-5: hasInDeck / deckCardCount
             if (needMyAct) EmitMyActivatedHelper(sb);
             if (needOppAct) EmitOppActivatedHelper(sb);
             if (needEvents) EmitEventCounters(sb);
@@ -2109,26 +2295,27 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("        }");
                 sb.AppendLine();
             }
-            if (p.DebugEffectLog)
+            if (debugLog)
             {
                 sb.AppendLine("        // 효과번호 확인용 로그 (WindBot 콘솔에 표시)");
                 sb.AppendLine("        private bool CheckActivate()");
                 sb.AppendLine("        {");
-                sb.AppendLine("            LogLine(\"[AI-EDITOR] activate \" + (Card != null ? Card.Id.ToString() : \"?\") + \" (\" + (Card != null ? Card.Name : \"\") + \") desc=\" + ActivateDescription + \" fdis=\" + FieldDisabledCount().ToString() + StateStr());");
+                sb.AppendLine("            if (_logJsonl) LogLine(\"{\\\"ts\\\":\\\"\" + DateTime.Now.ToString(\"yyyy-MM-ddTHH:mm:ss\") + \"\\\",\\\"type\\\":\\\"activate\\\",\\\"card\\\":\\\"\" + (Card != null ? Card.Id.ToString() : \"?\") + \"\\\",\\\"name\\\":\\\"\" + JsonEsc(Card != null ? Card.Name : \"\") + \"\\\",\\\"desc\\\":\" + ActivateDescription.ToString() + \",\\\"fdis\\\":\" + FieldDisabledCount().ToString() + \"}\");   // P1-9: JSONL");
+                sb.AppendLine("            else LogLine(\"[AI-EDITOR] activate \" + (Card != null ? Card.Id.ToString() : \"?\") + \" (\" + (Card != null ? Card.Name : \"\") + \") desc=\" + ActivateDescription + \" fdis=\" + FieldDisabledCount().ToString() + StateStr());");
                 sb.AppendLine("            return true;");
                 sb.AppendLine("        }");
                 sb.AppendLine();
             }
 
             // 금지 판정 헬퍼들 (턴 조건 포함)
-            if (forbidActivate.Count > 0) sb.Append(ForbidHelper("IsForbiddenActivate", forbidActivate, f => IsCodeOr("card", f.Card), true));
-            if (forbidSummon.Count > 0) sb.Append(ForbidHelper("IsForbiddenSummon", forbidSummon, f => IsCodeOr("card", f.Card), true));
-            if (forbidNoUse.Count > 0) sb.Append(ForbidHelper("IsForbiddenNoUse", forbidNoUse, f => IsCodeOr("card", f.Card), true));
+            if (forbidActivate.Count > 0) sb.Append(ForbidHelper("IsForbiddenActivate", forbidActivate, f => IsCodeOr("card", f.Card), true, forbidIds));
+            if (forbidSummon.Count > 0) sb.Append(ForbidHelper("IsForbiddenSummon", forbidSummon, f => IsCodeOr("card", f.Card), true, forbidIds));
+            if (forbidNoUse.Count > 0) sb.Append(ForbidHelper("IsForbiddenNoUse", forbidNoUse, f => IsCodeOr("card", f.Card), true, forbidIds));
             // B-26: 테마 일반소환·세트 금지 — 자유 플레이의 Summon/MonsterSet 에만 붙는다(특수소환 제외)
-            if (forbidThemeSummon.Count > 0) sb.Append(ThemeSummonForbidHelper(forbidThemeSummon));
-            if (forbidAttack.Count > 0) sb.Append(ForbidHelper("IsForbiddenAttack", forbidAttack, f => IsCodeOr("card", f.Card), true));
-            if (forbidTarget.Count > 0) sb.Append(ForbidHelper("IsForbiddenTarget", forbidTarget, f => IsCodeOr("card", f.Card), true));
-            if (forbidRelease.Count > 0) sb.Append(ForbidHelper("IsForbiddenRelease", forbidRelease, f => IsCodeOr("card", f.Card), true));
+            if (forbidThemeSummon.Count > 0) sb.Append(ThemeSummonForbidHelper(forbidThemeSummon, forbidIds));
+            if (forbidAttack.Count > 0) sb.Append(ForbidHelper("IsForbiddenAttack", forbidAttack, f => IsCodeOr("card", f.Card), true, forbidIds));
+            if (forbidTarget.Count > 0) sb.Append(ForbidHelper("IsForbiddenTarget", forbidTarget, f => IsCodeOr("card", f.Card), true, forbidIds));
+            if (forbidRelease.Count > 0) sb.Append(ForbidHelper("IsForbiddenRelease", forbidRelease, f => IsCodeOr("card", f.Card), true, forbidIds));
 
             // B-16: 엑스트라 덱 몬스터(융합·싱크로·엑시즈·링크) 판정 + 릴리스 후보 필터
             // B-70: CompatBase 면 원본 실행기에 같은 이름 멤버가 있어 중복 정의가 되므로 생성하지 않는다
@@ -2403,7 +2590,7 @@ namespace WindBotAIEditor.Services
                     sb.AppendLine("            // 2026-11-02: 무효화 카드(뵐러/포영)가 효과 면역 카드의 효과에 체인 → 아무 효과 없음 → 발동 금지");
                     sb.AppendLine("            if (NegateVsEffectImmune(card))");
                     sb.AppendLine("            {");
-                    if (p.DebugEffectLog) sb.AppendLine("                LogForbid(\"negate-immune\", card);");
+                    if (debugLog) sb.AppendLine("                LogForbid(\"negate-immune\", card);");
                     sb.AppendLine("                return true;");
                     sb.AppendLine("            }");
                 }
@@ -2412,7 +2599,7 @@ namespace WindBotAIEditor.Services
                     sb.AppendLine("            // 2026-11-02: 파괴 카드(유령토끼 등)가 파괴 내성 카드의 효과에 체인 → 파괴 무효 → 발동 금지");
                     sb.AppendLine("            if (DestroyVsImmune(card))");
                     sb.AppendLine("            {");
-                    if (p.DebugEffectLog) sb.AppendLine("                LogForbid(\"destroy-immune\", card);");
+                    if (debugLog) sb.AppendLine("                LogForbid(\"destroy-immune\", card);");
                     sb.AppendLine("                return true;");
                     sb.AppendLine("            }");
                 }
@@ -2443,36 +2630,132 @@ namespace WindBotAIEditor.Services
         /// <summary>별칭을 최대 몇 개까지 코드에 쓸지 (초과분은 경고 후 버린다 — 코드 폭증 방지)</summary>
         private const int AliasMax = 8;
 
-        /// <summary>이번 Generate 에서 별칭 확장을 쓰는지 (AiProfile.SameNameAliases)</summary>
-        private static bool _aliasesOn;
+        /// <summary>
+        /// P2-1: Generate 호출 하나당 하나씩 만드는 인스턴스 컨텍스트.
+        /// 정적 가변 필드(_aliasesOn / _aliasMemo / Warnings)를 없애 병렬 호출 안전성을 확보한다.
+        /// </summary>
+        private sealed class GeneratorContext
+        {
+            public readonly bool AliasesOn;
+            public readonly Dictionary<int, IReadOnlyList<int>> AliasMemo = new Dictionary<int, IReadOnlyList<int>>();
+            public readonly List<string> Warnings = new List<string>();
 
-        /// <summary>카드 ID → 별칭 목록 캐시 (cdb 별칭 인덱스가 비싸므로 생성 중 재사용)</summary>
-        private static readonly Dictionary<int, IReadOnlyList<int>> _aliasMemo = new Dictionary<int, IReadOnlyList<int>>();
+            public GeneratorContext(bool aliasesOn)
+            {
+                AliasesOn = aliasesOn;
+            }
 
-        /// <summary>이번 Generate 에서 수집한 경고 (별칭 8개 초과·cdb 미로드 등). UI/CLI 가 읽어간다.</summary>
+            /// <summary>카드 ID 의 같은 이름 별칭 목록 (첫 값은 항상 자기 자신). 설정 OFF/이름 없음 → 자기 자신만.</summary>
+            public IReadOnlyList<int> AliasIds(int id)
+            {
+                if (id <= 0) return Array.Empty<int>();
+                if (!AliasesOn) return new[] { id };
+                IReadOnlyList<int> cached;
+                if (AliasMemo.TryGetValue(id, out cached)) return cached;
+
+                IReadOnlyList<int> list;
+                try { list = CardDatabase.Instance.AliasesOf(id); }
+                catch { list = new[] { id }; }
+                if (list == null || list.Count == 0) list = new[] { id };
+
+                if (list.Count > AliasMax)
+                {
+                    Warnings.Add("카드 " + id + " 의 같은 이름 카드가 " + list.Count + "개 → 앞 " + AliasMax + "개만 사용");
+                    var cut = new List<int>(AliasMax);
+                    for (int i = 0; i < AliasMax && i < list.Count; i++) cut.Add(list[i]);
+                    list = cut;
+                }
+                AliasMemo[id] = list;
+                return list;
+            }
+        }
+
+        /// <summary>현재 스레드에서 진행 중인 Generate 의 컨텍스트 (호출별로 교체·복원).</summary>
+        [ThreadStatic]
+        private static GeneratorContext? _generatorContext;
+
+        /// <summary>Generate 밖(PreviewConditions 등)에서는 별칭 OFF 컨텍스트를 쓴다.</summary>
+        private static GeneratorContext Ctx => _generatorContext ?? new GeneratorContext(false);
+
+        /// <summary>마지막 Generate 에서 수집한 경고 (호환용 public static API).</summary>
         public static List<string> Warnings { get; } = new List<string>();
 
-        /// <summary>카드 ID 의 같은 이름 별칭 목록 (첫 값은 항상 자기 자신). 설정 OFF/이름 없음 → 자기 자신만.</summary>
-        private static IReadOnlyList<int> AliasIds(int id)
+        /// <summary>카드 ID 의 같은 이름 별칭 목록 — 현재 컨텍스트에 위임.</summary>
+        private static IReadOnlyList<int> AliasIds(int id) => Ctx.AliasIds(id);
+
+        /// <summary>P1-4: SelectUnselect 는 WindBot 이 OnSelectCard 로 라우팅하므로 SelectCard 로 합쳐 방출한다.</summary>
+        private static string EffectiveCallback(string on) =>
+            string.Equals(on, "SelectUnselect", StringComparison.Ordinal) ? "SelectCard" : (on ?? "");
+
+        /// <summary>P1-7: 목록형 선택 콜백(IList&lt;ClientCard&gt; 반환)인지 — 후보 필터 공통 적용 대상.</summary>
+        private static bool IsListCallback(string on)
         {
-            if (id <= 0) return Array.Empty<int>();
-            if (!_aliasesOn) return new[] { id };
-            if (_aliasMemo.TryGetValue(id, out var cached)) return cached;
+            var cb = EffectiveCallback(on);
+            return cb == "SelectCard" || cb == "SelectSum" || cb == "RitualTribute" || cb == "FusionMaterial"
+                || cb == "SynchroMaterial" || cb == "XyzMaterial" || cb == "LinkMaterial" || cb == "PendulumSummon"
+                || cb == "CardSorting";
+        }
 
-            IReadOnlyList<int> list;
-            try { list = CardDatabase.Instance.AliasesOf(id); }
-            catch { list = new[] { id }; }
-            if (list == null || list.Count == 0) list = new[] { id };
+        // ---- P1-9: 안정 RuleId / JSONL 로그용 문자열 헬퍼 ----
+        private static string CsStr(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+        }
 
-            if (list.Count > AliasMax)
+        private static string RuleIdOf(string prefix, string explicitId, string signature)
+        {
+            var id = (explicitId ?? "").Trim();
+            if (id.Length > 0) return id;
+            uint h = 2166136261u;
+            var sig = signature ?? "";
+            unchecked
             {
-                Warnings.Add("카드 " + id + " 의 같은 이름 카드가 " + list.Count + "개 → 앞 " + AliasMax + "개만 사용");
-                var cut = new List<int>(AliasMax);
-                for (int i = 0; i < AliasMax && i < list.Count; i++) cut.Add(list[i]);
-                list = cut;
+                for (int i = 0; i < sig.Length; i++)
+                {
+                    h ^= sig[i];
+                    h *= 16777619u;
+                }
             }
-            _aliasMemo[id] = list;
-            return list;
+            return prefix + "-" + h.ToString("x8");
+        }
+
+        private static string ConditionsSignature(List<Condition> conds)
+        {
+            if (conds == null || conds.Count == 0) return "";
+            var sb = new StringBuilder();
+            foreach (var c in conds)
+            {
+                if (c == null) continue;
+                if (sb.Length > 0) sb.Append(';');
+                sb.Append(c.Kind).Append(',').Append(c.Card).Append(',').Append(c.Op).Append(',').Append(c.Value)
+                  .Append(',').Append(c.Count).Append(',').Append(c.Side).Append(',').Append(c.ThemeCode)
+                  .Append(',').Append(c.RaceId).Append(',').Append(c.Group).Append(',').Append(c.Join)
+                  .Append(',').Append(c.Not ? 1 : 0).Append(',').Append(c.MonsterOnly ? 1 : 0)
+                  .Append(',').Append(c.OncePerTurnKey ?? "");
+            }
+            return sb.ToString();
+        }
+
+        private static string ActionSignature(ActionRule a) =>
+            "action|" + (a.Type ?? "") + "|" + a.Card + "|" + a.Priority + "|" + a.EffectDesc + "|" + (a.Note ?? "")
+            + "|" + (a.SummonZone ?? "") + "|" + (a.SummonPosition ?? "") + "|" + a.OptionIndex + "|" + (a.Attributes ?? "")
+            + "|" + (a.OncePerTurnKey ?? "") + "|" + ConditionsSignature(a.Conditions);
+
+        private static string ChoiceSignature(ChoiceRule c) =>
+            "choice|" + (c.On ?? "") + "|" + (c.Pick ?? "") + "|" + c.WhenCard + "|" + c.WhenHint + "|" + c.WhenMax
+            + "|" + c.OptionDesc + "|" + c.Priority + "|" + c.Card + "|" + c.RevealLimit + "|" + ConditionsSignature(c.Conditions);
+
+        private static string ForbidSignature(ForbidRule f) =>
+            "forbid|" + (f.Action ?? "") + "|" + f.Card + "|" + f.Priority + "|" + f.EffectDesc + "|" + (f.Note ?? "")
+            + "|" + (f.ConditionMode ?? "") + "|" + (f.TurnScope ?? "") + "|" + f.ThemeCode + "|" + f.ChainLimit
+            + "|" + ConditionsSignature(f.Conditions);
+
+        private static string RuleIdLiteral(Dictionary<ChoiceRule, string> ids, ChoiceRule c)
+        {
+            string v;
+            if (!ids.TryGetValue(c, out v)) v = RuleIdOf("c", c.RuleId, ChoiceSignature(c));
+            return "\"" + CsStr(v) + "\"";
         }
 
         /// <summary>"card.IsCode(1)" 또는 "(card.IsCode(1) || card.IsCode(2))"</summary>
@@ -2515,7 +2798,7 @@ namespace WindBotAIEditor.Services
         private static List<KeyValuePair<int, IReadOnlyList<int>>> AliasGroupsOf(AiProfile p)
         {
             var result = new List<KeyValuePair<int, IReadOnlyList<int>>>();
-            if (!_aliasesOn) return result;
+            if (!Ctx.AliasesOn) return result;
 
             var ids = new SortedSet<int>();
             void Add(int id) { if (id > 0) ids.Add(id); }
@@ -2586,7 +2869,14 @@ namespace WindBotAIEditor.Services
                 tribGuardExpr = (tributeGuardExcept != null && tributeGuardExcept.Count > 0)
                     ? " && (!NeedsTributeFodder(Bot, Card) || IsTributeGuardExempt(Card))"
                     : " && !NeedsTributeFodder(Bot, Card)";
-            var used = new HashSet<string>(actions.Select(x => x.Type), StringComparer.OrdinalIgnoreCase);
+            // P1-8: 행동 타입이 하나라도 있으면 폴백을 지우던 문제 — **카드 무관 + 무조건(조건 없음)** 범용 규칙이
+            //   있을 때만 그 타입의 자유 플레이 폴백을 생략한다. 카드별/조건부 규칙만 있으면 범용 폴백을 뒤에 유지한다.
+            bool usedSummon = HasGenericUnconditionalAction(actions, "Summon") || HasGenericUnconditionalAction(actions, "SummonOrSet");
+            bool usedSpSummon = HasGenericUnconditionalAction(actions, "SpSummon");
+            bool usedActivate = HasGenericUnconditionalAction(actions, "Activate");
+            bool usedMonsterSet = HasGenericUnconditionalAction(actions, "MonsterSet") || HasGenericUnconditionalAction(actions, "SummonOrSet");
+            bool usedSpellSet = HasGenericUnconditionalAction(actions, "SpellSet");
+            bool usedBattle = HasGenericUnconditionalAction(actions, "GoToBattlePhase");
             string condGuard = stopOthers ? "!BuildComplete() && " : "";
             var guardParts = new List<string>();
             if (hasSummonForbid) guardParts.Add("!IsForbiddenSummon(Card)");
@@ -2595,18 +2885,18 @@ namespace WindBotAIEditor.Services
             string activateGuard = debugLog
                 ? ", () => CheckActivate()" + (hasEffectBlock ? " && !IsForbiddenEffect(Card, ActivateDescription)" : "")
                 : (hasEffectBlock ? ", () => !IsForbiddenEffect(Card, ActivateDescription)" : "");
-            if (!used.Contains("Summon") && !used.Contains("SummonOrSet"))
+            if (!usedSummon)
                 sb.AppendLine("            AddExecutor(ExecutorType.Summon, () => " + condGuard + cardGuard
                               + (themeNormalForbid ? " && !IsForbiddenThemeNormalSummon(Card)" : "")
                               + tribGuardExpr
                               + (tributeGuard
                                   ? "); // 자유 플레이: 제물 여력 없으면 소환 시도 안 함"
                                   : "); // 자유 플레이"));
-            if (!used.Contains("SpSummon"))
+            if (!usedSpSummon)
                 sb.AppendLine("            AddExecutor(ExecutorType.SpSummon, () => " + condGuard + cardGuard + "); // 자유 플레이");   // B-26: 특수소환은 테마 금지 대상 아님
-            if (!used.Contains("Activate"))
+            if (!usedActivate)
                 sb.AppendLine("            AddExecutor(ExecutorType.Activate" + activateGuard + "); // 자유 플레이");
-            if (!used.Contains("MonsterSet") && !used.Contains("SummonOrSet"))
+            if (!usedMonsterSet)
                 sb.AppendLine("            AddExecutor(ExecutorType.MonsterSet, () => " + condGuard + cardGuard
                               + (themeNormalForbid ? " && !IsForbiddenThemeNormalSummon(Card)" : "")
                               + tribGuardExpr
@@ -2615,12 +2905,29 @@ namespace WindBotAIEditor.Services
                                   : "); // 자유 플레이"));
             // B-15: 함정/속공은 패에서 발동할 수 없어 세트만 가능 → 세트 실행기를 추가 (기본 OFF)
             //   소환/발동 뒤에 두어야 "먼저 소환·발동" 순서가 유지된다 (GameAI 는 등록 순서대로 판정).
-            if (setSpell && !used.Contains("SpellSet"))
+            if (setSpell && !usedSpellSet)
                 sb.AppendLine("            AddExecutor(ExecutorType.SpellSet, () => " + condGuard + "Card != null && Card.Data != null && "
                               + SpellSetKindExpression(setSpellKind) + SpellSetExcludeExpression(setSpellExclude)
                               + "); // 자유 플레이: 마함 세트");
-            if (!used.Contains("GoToBattlePhase") && triggers.Count == 0)
+            if (!usedBattle && triggers.Count == 0)
                 sb.AppendLine("            AddExecutor(ExecutorType.GoToBattlePhase, () => Enemy.GetMonsterCount() == 0); // 자유 플레이");
+        }
+
+        /// <summary>P1-8: 카드 무관(전체) + 조건 없는 범용 규칙이 있는지 (이 타입만 자유 플레이 폴백 생략).</summary>
+        private static bool HasGenericUnconditionalAction(List<ActionRule> actions, string type)
+        {
+            if (actions == null) return false;
+            for (int i = 0; i < actions.Count; i++)
+            {
+                var a = actions[i];
+                if (a == null) continue;
+                if (!string.Equals(a.Type, type, StringComparison.OrdinalIgnoreCase)) continue;
+                if (a.Card > 0) continue;
+                if (a.Conditions != null && a.Conditions.Count > 0) continue;
+                if (!string.IsNullOrWhiteSpace(a.OncePerTurnKey)) continue;
+                return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -2654,7 +2961,8 @@ namespace WindBotAIEditor.Services
             return " && !(" + string.Join(" || ", parts) + ")";
         }
 
-        private static string ForbidHelper(string name, List<ForbidRule> rules, Func<ForbidRule, string> cond, bool withTurn)
+        private static string ForbidHelper(string name, List<ForbidRule> rules, Func<ForbidRule, string> cond, bool withTurn,
+            Dictionary<ForbidRule, string>? ruleIds = null)
         {
             var sb = new StringBuilder();
             sb.AppendLine($"        private bool {name}(ClientCard card)");
@@ -2662,6 +2970,9 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("            if (card == null) return false;");
             foreach (var f in rules)
             {
+                string fid;
+                if (ruleIds != null && ruleIds.TryGetValue(f, out fid))
+                    sb.AppendLine("            // ruleId=" + OneLine(fid));
                 var expr = cond(f);
                 // 2026-11-01: ③ 금지의 '효과번호' — 발동 금지(IsForbiddenActivate)에서만 의미가 있다.
                 //   같은 카드의 여러 효과 중 하나만 막을 때 쓴다(예: 라피 e1/e2 는 허용, e3 만 조건부 금지).
@@ -2682,7 +2993,7 @@ namespace WindBotAIEditor.Services
         /// 자유 플레이가 만드는 <c>Summon</c>/<c>MonsterSet</c> 실행기에만 붙는다 — <b>특수소환은 막지 않는다</b>.
         /// 예외 카드는 별칭(sameNameAliases)까지 OR 확장한다.
         /// </summary>
-        private static string ThemeSummonForbidHelper(List<ForbidRule> rules)
+        private static string ThemeSummonForbidHelper(List<ForbidRule> rules, Dictionary<ForbidRule, string>? ruleIds = null)
         {
             var sb = new StringBuilder();
             sb.AppendLine("        // B-26: 테마 일반소환·세트 금지 (특수소환은 허용)");
@@ -2692,6 +3003,9 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("            if (card.Data == null || (card.Data.Type & 0x1) == 0) return false;   // 몬스터만 일반소환 대상");
             foreach (var f in rules)
             {
+                string fid;
+                if (ruleIds != null && ruleIds.TryGetValue(f, out fid))
+                    sb.AppendLine("            // ruleId=" + OneLine(fid));
                 string expr = "HasSetcode(card, " + f.ThemeCode + ")";
                 if (f.ThemeExceptionCards != null && f.ThemeExceptionCards.Count > 0)
                     expr += " && !(" + string.Join(" || ", f.ThemeExceptionCards.Select(id => IsCodeOr("card", id))) + ")";
@@ -2801,7 +3115,7 @@ namespace WindBotAIEditor.Services
         {
             foreach (var ch in choices)
             {
-                if (ch.On == "SelectCard" && ch.SkipEffectUsed) return true;
+                if (IsListCallback(ch.On) && ch.SkipEffectUsed) return true;   // P1-7: 목록형 콜백 공통
                 if ((ch.Conditions ?? new List<Condition>()).Any(x => x.Kind == "enemyUnusedEffectCount")) return true;
             }
             foreach (var a in p.Actions ?? new List<ActionRule>())
@@ -3101,27 +3415,48 @@ namespace WindBotAIEditor.Services
 
         /// <summary>
         /// B-35: 공격 대상 선택(hint = <c>HintMsg.AttackTarget</c>) 기본 정책.
-        /// 규칙이 없으면 지금은 **목록 첫 카드**를 골라 공격력이 낮은 몬스터가 높은 몬스터를 공격하는 사고가 났다.
-        /// → "내 공격력으로 이길 수 있는(상대 공격력이 더 낮은) 카드 중 가장 약한 것"을 고른다.
+        /// 상대가 수비 표시면 실제 전투력은 <c>Defense</c>이므로 <c>IsDefense() ? Defense : Attack</c>로 비교한다.
+        /// 1차: <c>myAtk &gt; pow</c>인 후보만(공격자 생존), 위협도(ATK) 최대 → 동률이면 소모 최소(전투력 최소).
+        /// 2차: 이길 대상이 없으면 피해 최소화(전투력 최소)로 폴백한다(OnBattle이 먼저 걸러내는 경로).
         /// </summary>
         private static void EmitAttackTargetHelper(StringBuilder sb)
         {
-            sb.AppendLine("        // B-35: 공격 대상 기본 정책 — 이길 수 있는 가장 약한 상대");
+            sb.AppendLine("        // B-35: 공격 대상 기본 정책 — 이길 수 있는 상대(방어력 반영), 없으면 최소 피해 폴백");
             sb.AppendLine("        private IList<ClientCard> PickAttackTarget(IList<ClientCard> cards)");
             sb.AppendLine("        {");
             sb.AppendLine("            List<ClientCard> picked = new List<ClientCard>();");
             sb.AppendLine("            if (cards == null || cards.Count == 0) return picked;");
             sb.AppendLine("            int myAtk = (Card != null ? Card.Attack : 0);");
             sb.AppendLine("            ClientCard best = null;");
+            sb.AppendLine("            int bestThreat = -1;");
+            sb.AppendLine("            int bestPow = int.MaxValue;");
             sb.AppendLine("            for (int i = 0; i < cards.Count; i++)");
             sb.AppendLine("            {");
             sb.AppendLine("                ClientCard c = cards[i];");
             sb.AppendLine("                if (c == null) continue;");
-            sb.AppendLine("                if (best == null) { best = c; continue; }");
-            sb.AppendLine("                bool cWin = c.Attack < myAtk;   // 이길 수 있음");
-            sb.AppendLine("                bool bWin = best.Attack < myAtk;");
-            sb.AppendLine("                if (cWin != bWin) { if (cWin) best = c; continue; }");
-            sb.AppendLine("                if (c.Attack < best.Attack) best = c;   // 더 약한 쪽");
+            sb.AppendLine("                int pow = c.IsDefense() ? c.Defense : c.Attack;");
+            sb.AppendLine("                if (myAtk <= pow) continue;   // 동률(상호 파괴)도 제외");
+            sb.AppendLine("                int threat = c.Attack;");
+            sb.AppendLine("                if (threat > bestThreat || (threat == bestThreat && pow < bestPow))");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    best = c;");
+            sb.AppendLine("                    bestThreat = threat;");
+            sb.AppendLine("                    bestPow = pow;");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            if (best != null) { picked.Add(best); return picked; }");
+            sb.AppendLine("            // 이길 대상 없음 → 피해 최소(전투력 최소) 후보로 폴백");
+            sb.AppendLine("            int fallbackPow = int.MaxValue;");
+            sb.AppendLine("            for (int i = 0; i < cards.Count; i++)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                ClientCard c = cards[i];");
+            sb.AppendLine("                if (c == null) continue;");
+            sb.AppendLine("                int pow = c.IsDefense() ? c.Defense : c.Attack;");
+            sb.AppendLine("                if (pow < fallbackPow)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    fallbackPow = pow;");
+            sb.AppendLine("                    best = c;");
+            sb.AppendLine("                }");
             sb.AppendLine("            }");
             sb.AppendLine("            if (best != null) picked.Add(best);");
             sb.AppendLine("            return picked;");
@@ -3506,13 +3841,51 @@ namespace WindBotAIEditor.Services
         }
 
         /// <summary>B-22: 규칙별 '제외 카드' 후보 필터 헬퍼 생성 (SelectCard 전용).</summary>
+        /// <summary>
+        /// P1-5: 덱 잔량 조건 헬퍼 — ClientField.Deck 안전 조회(null 허용).
+        /// Android Mono ILLink 트리밍 환경에서도 안전한 기본 컬렉션 API 만 사용한다.
+        /// </summary>
+        private static void EmitDeckHasHelpers(StringBuilder sb)
+        {
+            sb.AppendLine("        // P1-5: 덱에 특정 카드 존재/장수 — ClientField.Deck null 안전 조회");
+            sb.AppendLine("        private static bool DeckHas(ClientField f, int code)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (f == null) return false;");
+            sb.AppendLine("            if (f.Deck != null)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                for (int i = 0; i < f.Deck.Count; i++)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    ClientCard c = f.Deck[i];");
+            sb.AppendLine("                    if (c != null && c.IsCode(code)) return true;");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return false;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private static int DeckCardCount(ClientField f, int code)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (f == null) return 0;");
+            sb.AppendLine("            int n = 0;");
+            sb.AppendLine("            if (f.Deck != null)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                for (int i = 0; i < f.Deck.Count; i++)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    ClientCard c = f.Deck[i];");
+            sb.AppendLine("                    if (c != null && c.IsCode(code)) n++;");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return n;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+        }
+
         private static void EmitExcludeCodeHelpers(StringBuilder sb, List<ChoiceRule> excludeRules)
         {
             for (int n = 1; n <= excludeRules.Count; n++)
             {
                 var r = excludeRules[n - 1];
                 var ids = (r.ExcludeCards ?? new List<int>()).Where(id => id > 0).ToList();
-                sb.AppendLine("        // B-22: 제외 카드 — 정책과 무관하게 후보에서 먼저 제거 (" + string.Join(", ", ids) + ")");
+                sb.AppendLine("        // B-22 / P1-7: 제외 카드 — 정책과 무관하게 목록형 콜백 후보에서 먼저 제거 (" + string.Join(", ", ids) + ")");
                 sb.AppendLine("        private static IList<ClientCard> ExcludeCodes_" + n + "(IList<ClientCard> cards)");
                 sb.AppendLine("        {");
                 sb.AppendLine("            List<ClientCard> kept = new List<ClientCard>();");
@@ -3722,6 +4095,9 @@ namespace WindBotAIEditor.Services
         private static readonly Dictionary<string, Sig> CallbackSig = new Dictionary<string, Sig>
         {
             ["SelectCard"] = new Sig { Name = "OnSelectCard", Params = "IList<ClientCard> cards, int min, int max, long hint, bool cancelable", BaseArgs = "cards, min, max, hint, cancelable", HintExpr = "hint" },
+            // P1-4: SelectUnselect(MSG_SELECT_UNSELECT_CARD) — WindBot 41.0.2 은 OnSelectCard(min=0/1, max=1, hint, cancelable)로
+            //   라우팅한다(ExecutorBase 에 OnSelectUnselectCard 가상 메서드 없음). EffectiveCallback 이 SelectCard 로 합친다.
+            ["SelectUnselect"] = new Sig { Name = "OnSelectCard", Params = "IList<ClientCard> cards, int min, int max, long hint, bool cancelable", BaseArgs = "cards, min, max, hint, cancelable", HintExpr = "hint" },
             ["SelectSum"] = new Sig { Name = "OnSelectSum", Params = "IList<ClientCard> cards, int sum, int min, int max, long hint, bool mode", BaseArgs = "cards, sum, min, max, hint, mode", HintExpr = "hint" },
             ["RitualTribute"] = new Sig { Name = "OnSelectRitualTribute", Params = "IList<ClientCard> cards, int sum, int min, int max", BaseArgs = "cards, sum, min, max" },
             ["FusionMaterial"] = new Sig { Name = "OnSelectFusionMaterial", Params = "IList<ClientCard> cards, int min, int max", BaseArgs = "cards, min, max" },
@@ -4733,9 +5109,12 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
 
         private static string ActionCall(ActionRule a, int card, bool stopWhenComplete, bool guardEffect, bool routeGate)
         {
-            bool hasCond = a.Conditions.Count > 0;
+            bool hasCond = a.Conditions != null && a.Conditions.Count > 0;
             bool needGuard = guardEffect && string.Equals(a.Type, "Activate", StringComparison.OrdinalIgnoreCase);
             bool hasDesc = string.Equals(a.Type, "Activate", StringComparison.OrdinalIgnoreCase) && a.EffectDesc >= 0;   // B-45
+            // P1-6: OncePerTurnKey 가 있으면 같은 턴에 이미 쓴 경우 차단하고, 매칭(실행 시도) 시 기록한다
+            bool hasOpt = !string.IsNullOrWhiteSpace(a.OncePerTurnKey);
+            string optKeyLit = hasOpt ? "\"" + CsStr(a.OncePerTurnKey.Trim()) + "\"" : "";
             var attrExpr = AttributeDeclareExpr(a);
             // B-73: 루트 순서 강제 — 카드가 지정된 ① 행동에만, 루트 단계 전이면 막는다
             int routeType = RouteTypeId(a.Type);
@@ -4752,19 +5131,22 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
                     gate = gate.Length > 0 ? "!IsForbiddenEffect(Card, ActivateDescription) && (" + gate + ")" : "!IsForbiddenEffect(Card, ActivateDescription)";
                 if (needRouteGate)
                     gate = gate.Length > 0 ? "(" + gate + ") && " + routeGateExpr : routeGateExpr;
+                if (hasOpt)
+                    gate = gate.Length > 0 ? "!IsOptUsed(" + optKeyLit + ") && (" + gate + ")" : "!IsOptUsed(" + optKeyLit + ")";
 
                 var sbRaw = new StringBuilder();
                 sbRaw.Append("AddExecutor(ExecutorType.").Append(a.Type);
                 if (card > 0) sbRaw.Append(", ").Append(card);
                 sbRaw.Append(", () =>\n{\n");
                 if (gate.Length > 0) sbRaw.Append("    if (!(").Append(gate).Append(")) return false;\n");
+                if (hasOpt) sbRaw.Append("    MarkOptUsed(").Append(optKeyLit).Append(");   // P1-6: OPT 기록\n");
                 foreach (var ln in a.RawBody.Replace("\r\n", "\n").Split('\n'))
                     sbRaw.Append("    ").Append(ln.TrimEnd()).Append('\n');
                 sbRaw.Append("})");
                 return sbRaw.ToString();
             }
 
-            if (!hasCond && !stopWhenComplete && !needGuard && !hasDesc && attrExpr.Length == 0 && a.OptionIndex < 0 && !needRouteGate)
+            if (!hasCond && !stopWhenComplete && !needGuard && !hasDesc && attrExpr.Length == 0 && a.OptionIndex < 0 && !needRouteGate && !hasOpt)
             {
                 return card > 0
                     ? $"AddExecutor(ExecutorType.{a.Type}, {card})"
@@ -4779,18 +5161,22 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
             if (needGuard) expr = "!IsForbiddenEffect(Card, ActivateDescription) && (" + expr + ")";
             // B-73: 루트 순서 강제
             if (needRouteGate) expr = expr == "true" ? routeGateExpr : "(" + expr + ") && " + routeGateExpr;
+            // P1-6: OPT 게이트
+            if (hasOpt) expr = expr == "true" ? "!IsOptUsed(" + optKeyLit + ")" : "!IsOptUsed(" + optKeyLit + ") && (" + expr + ")";
 
-            // 2026-11-02: 속성 선언(AI.SelectAttributes) — 문장 람다로 방출
-            if (attrExpr.Length > 0 || a.OptionIndex >= 0)
+            // 2026-11-02: 속성 선언(AI.SelectAttributes) / P1-6 OPT 기록 — 문장 람다로 방출
+            if (attrExpr.Length > 0 || a.OptionIndex >= 0 || hasOpt)
             {
                 var sbAttr = new StringBuilder();
                 sbAttr.Append("AddExecutor(ExecutorType.").Append(a.Type);
                 if (card > 0) sbAttr.Append(", ").Append(card);
                 sbAttr.Append(", () =>\n{\n");
                 if (expr != "true") sbAttr.Append("    if (!(").Append(expr).Append(")) return false;\n");
+                if (hasOpt) sbAttr.Append("    MarkOptUsed(").Append(optKeyLit).Append(");   // P1-6: OPT 기록\n");
                 if (a.OptionIndex >= 0)
                     sbAttr.Append("    AI.SelectOption(").Append(a.OptionIndex).Append(");   // 옵션 인덱스 고정\n");
-                sbAttr.Append("    AI.SelectAttributes(new CardAttribute[] { ").Append(attrExpr).Append(" });   // 속성 선언\n");
+                if (attrExpr.Length > 0)
+                    sbAttr.Append("    AI.SelectAttributes(new CardAttribute[] { ").Append(attrExpr).Append(" });   // 속성 선언\n");
                 sbAttr.Append("    return true;\n})");
                 return sbAttr.ToString();
             }
@@ -4886,6 +5272,17 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
         /// <summary>조건의 대상 필드 식 (me → Bot, 그 외 → Enemy)</summary>
         private static string SideExpr(Condition c) => c.Side == "me" ? "Bot" : "Enemy";
 
+        /// <summary>P1-5: deckCardCount 조건식 — 별칭이 있으면 각 별칭의 덱 장수를 합산한다.</summary>
+        private static string DeckCountExpr(Condition c)
+        {
+            var ids = AliasIds(c.Card);
+            if (ids.Count <= 1) return "DeckCardCount(Bot, " + c.Card + ") " + c.Op + " " + c.Value;
+            var parts = new List<string>();
+            for (int i = 0; i < ids.Count; i++)
+                parts.Add("DeckCardCount(Bot, " + ids[i] + ")");
+            return "(" + string.Join(" + ", parts) + ") " + c.Op + " " + c.Value;
+        }
+
         /// <summary>이벤트 조건 kind → 내부 이벤트 번호 (-1 = 아님). "Enemy" 접미사는 상대 기준.</summary>
         private static int EventId(string kind)
         {
@@ -4949,6 +5346,9 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
                     ? CallOr(x => "Bot.HasInHand(" + x + ")", c.Card)
                     : CallOr(x => "Enemy.HasInHand(" + x + ")", c.Card);
                 case "cardCount": return $"CountCard({SideExpr(c)}, {c.Card}) {c.Op} {c.Value}";   // 2026-11-02
+                // P1-5: 덱 잔량 조건 — ClientField.Deck 안전 조회 (내 덱 고정, 별칭은 OR/합산 확장)
+                case "hasInDeck": return CallOr(x => "DeckHas(Bot, " + x + ")", c.Card);
+                case "deckCardCount": return DeckCountExpr(c);
                 case "hasInGraveyard": return c.Side == "me"
                     ? CallOr(x => "Bot.HasInGraveyard(" + x + ")", c.Card)
                     : CallOr(x => "Enemy.HasInGraveyard(" + x + ")", c.Card);
@@ -4977,6 +5377,12 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
                 case "chainHasCard": return CallOr(x => "InChain(" + x + ")", c.Card);
                 // 2026-11-02: 이번 턴 내가 그 카드를 발동했는가 (OnChaining 기록 → 새 턴에 초기화)
                 case "myCardActivatedThisTurn": return CallOr(x => "IsActivatedThisTurn(" + x + ")", c.Card);
+                // P1-6: 내 효과 OPT 추적 — OncePerTurnKey 우선, 없으면 카드 ID 기준
+                case "myEffectActivatedThisTurn":
+                    if (!string.IsNullOrWhiteSpace(c.OncePerTurnKey))
+                        return "IsOptUsed(\"" + CsStr(c.OncePerTurnKey.Trim()) + "\")";
+                    if (c.Card > 0) return CallOr(x => "IsOptCardUsed(" + x + ")", c.Card);
+                    return "false";
                 case "cardIsDisabled": return "(Card != null && Card.IsDisabled())";
                 // 2026-10-30: 대상 기준 무효 판정 — 체인 마지막(= 응답 대상) / 체인 전체
                 case "chainLastDisabled": return "ChainLastDisabled()";
