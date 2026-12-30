@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
 namespace WindBotAIEditor.Services
 {
@@ -111,9 +112,87 @@ namespace WindBotAIEditor.Services
             public string SourcePath { get; set; } = "";
         }
 
-        public static BuildResult Build(WindBotProject project, BuildRequest req)
+        public static BuildResult Build(WindBotProject project, BuildRequest req, string? rulesSha256Override = null)
         {
-            return BuildFromSource(project, ClassName(req.EngineName), GenerateSource(req));
+            return BuildFromSource(project, ClassName(req.EngineName), GenerateSource(req), rulesSha256Override);
+        }
+
+        /// <summary>csc 컴파일 타임아웃 (ms). 초과하면 프로세스를 종료하고 실패로 처리한다.</summary>
+        public const int CscTimeoutMs = 120000;
+
+        internal sealed class CscRunResult
+        {
+            public int ExitCode { get; set; }
+            public string Log { get; set; } = "";
+            public bool TimedOut { get; set; }
+        }
+
+        /// <summary>
+        /// 2026-12-22 (P1-3): csc 실행 공통 처리 — 비동기 스트림 읽기(파이프 교착 방지) + 타임아웃.
+        /// PluginBuilder 와 CSharp5Verifier 가 같은 실행기를 쓴다.
+        /// </summary>
+        internal static CscRunResult RunCsc(ProcessStartInfo psi, int timeoutMs = CscTimeoutMs)
+        {
+            var res = new CscRunResult();
+            try
+            {
+                using var p = Process.Start(psi);
+                if (p == null) { res.ExitCode = -1; res.Log = "컴파일 프로세스를 시작하지 못했습니다"; return res; }
+
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                var errTask = p.StandardError.ReadToEndAsync();
+
+                if (!p.WaitForExit(timeoutMs))
+                {
+                    res.TimedOut = true;
+                    try { if (!p.HasExited) p.Kill(true); } catch { }
+                    try { p.WaitForExit(5000); } catch { }
+                    res.ExitCode = -1;
+                }
+                else
+                {
+                    res.ExitCode = p.ExitCode;
+                }
+
+                try { Task.WaitAll(new Task[] { outTask, errTask }, 10000); } catch { }
+                var stdout = outTask.IsCompletedSuccessfully ? outTask.Result : "";
+                var stderr = errTask.IsCompletedSuccessfully ? errTask.Result : "";
+                var log = (stdout + "\n" + stderr).Trim();
+                if (res.TimedOut)
+                {
+                    var timeoutNote = "컴파일 타임아웃 (" + timeoutMs + "ms)";
+                    log = log.Length > 0 ? timeoutNote + Environment.NewLine + log : timeoutNote;
+                }
+                res.Log = log;
+            }
+            catch (Exception ex)
+            {
+                res.ExitCode = -1;
+                res.Log = "컴파일 실행 실패: " + ex.Message;
+            }
+            return res;
+        }
+
+        /// <summary>D: 우선 임시 작업 폴더 (D: 없거나 권한 없으면 Temp).</summary>
+        internal static string CreateTempWorkDir(string prefix)
+        {
+            var roots = new List<string>();
+            try { if (Directory.Exists("D:\\")) roots.Add(Path.Combine("D:\\", "rea-out", "_probe")); } catch { }
+            roots.Add(Path.GetTempPath());
+
+            foreach (var root in roots)
+            {
+                try
+                {
+                    var dir = Path.Combine(root, prefix + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                    Directory.CreateDirectory(dir);
+                    return dir;
+                }
+                catch { /* 다음 후보 */ }
+            }
+            var fallback = Path.Combine(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(fallback);
+            return fallback;
         }
 
         /// <summary>
@@ -121,11 +200,11 @@ namespace WindBotAIEditor.Services
         /// <para>앱 옆 `compat\WindBotCompat.dll` 을 원본으로, WindBot 폴더에 없거나 내용이 다르면 복사한다.</para>
         /// </summary>
         /// <summary>csc 오류가 C# 6+ 문법 때문인지 판정한다.</summary>
-        private static bool LooksLikeCSharp6(string log)
+        internal static bool LooksLikeCSharp6(string? log)
         {
             if (string.IsNullOrEmpty(log)) return false;
             foreach (var code in new[] { "CS1056", "CS1519", "CS1520", "CS1002", "CS1026", "CS1525", "CS0116", "CS1031" })
-                if (log.IndexOf(code, StringComparison.Ordinal) >= 0) return true;
+                if (log!.IndexOf(code, StringComparison.Ordinal) >= 0) return true;
             return false;
         }
 
@@ -161,8 +240,12 @@ namespace WindBotAIEditor.Services
             }
         }
 
-        /// <summary>이미 생성된 C# 소스를 Executors/*.dll 로 컴파일한다.</summary>
-        public static BuildResult BuildFromSource(WindBotProject project, string className, string sourceText)
+        /// <summary>
+        /// 이미 생성된 C# 소스를 Executors/*.dll 로 컴파일한다.
+        /// <paramref name="rulesSha256Override"/> 를 주면 디스크의 rules 파일 대신 그 해시를 빌드 스탬프에 기록한다
+        /// (UI 가 빌드 직전에 메모리 프로필을 저장/해시한 경우 스탬프 시점 불일치를 막는다 — P1-1).
+        /// </summary>
+        public static BuildResult BuildFromSource(WindBotProject project, string className, string sourceText, string? rulesSha256Override = null)
         {
             var result = new BuildResult();
             var cls = className;
@@ -228,22 +311,18 @@ namespace WindBotAIEditor.Services
 
             try
             {
-                using var p = Process.Start(psi)!;
-                var stdout = p.StandardOutput.ReadToEnd();
-                var stderr = p.StandardError.ReadToEnd();
-                p.WaitForExit();
-
-                result.Log = (stdout + "\n" + stderr).Trim();
-                result.Ok = p.ExitCode == 0 && File.Exists(outPath);
+                var run = RunCsc(psi);
+                result.Log = run.Log;
+                result.Ok = !run.TimedOut && run.ExitCode == 0 && File.Exists(outPath);
                 result.OutputPath = outPath;
                 result.SourcePath = srcPath;
                 if (!result.Ok && string.IsNullOrWhiteSpace(result.Log))
-                    result.Log = "csc 종료 코드 " + p.ExitCode;
+                    result.Log = "csc 종료 코드 " + run.ExitCode;
 
                 // B-70 (2026-11-02): csc v4.0(C#5) 이 C#6+ 문법 때문에 실패하면 **Roslyn(C# 7.3)** 으로 다시 시도한다.
                 //   (신버전 실행기 포팅 코드에 `?.` · 문자열 보간 · 식 본문 멤버가 흔하다)
                 // 호환 모드는 csc(C#5) 오버로드 해석 차이(예: Enumerable.Sum 모호)도 있으므로 **항상** Roslyn 으로 재시도한다
-                if (!result.Ok && (isCompatBuild || LooksLikeCSharp6(result.Log)))
+                if (!result.Ok && !run.TimedOut && (isCompatBuild || LooksLikeCSharp6(result.Log)))
                 {
                     var isCompat = isCompatBuild;
                     var rosRefs = new List<string>(RoslynBuilder.FrameworkRefs());
@@ -288,7 +367,9 @@ namespace WindBotAIEditor.Services
                     try
                     {
                         var rulesPath = Path.Combine(workDir, cls + ".rules.json");
-                        var rulesSha = File.Exists(rulesPath) ? Sha256File(rulesPath) : "";
+                        var rulesSha = !string.IsNullOrWhiteSpace(rulesSha256Override)
+                            ? rulesSha256Override!.Trim().ToUpperInvariant()
+                            : (File.Exists(rulesPath) ? Sha256File(rulesPath) : "");
                         var srcSha = Sha256Text(sourceText);
                         var stampPath = Path.Combine(workDir, cls + ".build.json");
                         var json = "{" + Environment.NewLine +
@@ -311,15 +392,15 @@ namespace WindBotAIEditor.Services
         }
 
         /// <summary>파일 SHA-256 (빌드 스탬프/오래됨 판정용).</summary>
-        internal static string Sha256File(string path)
+        public static string Sha256File(string path)
         {
             using var fs = File.OpenRead(path);
             using var sha = System.Security.Cryptography.SHA256.Create();
             return Convert.ToHexString(sha.ComputeHash(fs));
         }
 
-        /// <summary>문자열 SHA-256 (소스 동일성 판정용).</summary>
-        internal static string Sha256Text(string text)
+        /// <summary>문자열 SHA-256 (소스 동일성/메모리 프로필 해시 판정용).</summary>
+        public static string Sha256Text(string text)
         {
             using var sha = System.Security.Cryptography.SHA256.Create();
             return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(text ?? "")));

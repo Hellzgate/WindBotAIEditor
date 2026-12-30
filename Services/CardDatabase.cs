@@ -12,7 +12,23 @@ namespace WindBotAIEditor.Services
     /// </summary>
     public sealed class CardDatabase : IDisposable
     {
-        private readonly List<SqliteConnection> _conns = new();
+        /// <summary>2026-12-22 (P2-4): 연결별 스키마 capability 캐시.</summary>
+        private sealed class ConnEntry
+        {
+            public SqliteConnection Conn { get; }
+            public string Path { get; }
+            /// <summary>존재하는 texts.strN 컬럼의 효과 인덱스(0 = str1). 구형 cdb 는 비어 있거나 일부만 있다.</summary>
+            public List<int> StrColumns { get; } = new List<int>();
+            public bool HasDatas { get; set; }
+
+            public ConnEntry(SqliteConnection conn, string path)
+            {
+                Conn = conn;
+                Path = path;
+            }
+        }
+
+        private readonly List<ConnEntry> _conns = new();
         private readonly Dictionary<int, string> _nameCache = new();
 
         /// <summary>B-12: 카드 ID → 같은 이름 ID 목록 (지연 생성 · cdb 재로드 시 무효화)</summary>
@@ -49,7 +65,9 @@ namespace WindBotAIEditor.Services
                         cmd.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name='texts' LIMIT 1";
                         if (cmd.ExecuteScalar() == null) { conn.Dispose(); continue; }
                     }
-                    _conns.Add(conn);
+                    var entry = new ConnEntry(conn, path);
+                    DetectCapabilities(entry);
+                    _conns.Add(entry);
                     _paths.Add(path);
                 }
                 catch { /* 다음 후보 */ }
@@ -57,9 +75,33 @@ namespace WindBotAIEditor.Services
             return _conns.Count > 0;
         }
 
+        /// <summary>연결의 texts 컬럼(str1..str16)·datas 테이블 존재 여부를 한 번만 조사해 캐시한다.</summary>
+        private static void DetectCapabilities(ConnEntry entry)
+        {
+            try
+            {
+                var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using (var cmd = entry.Conn.CreateCommand())
+                {
+                    cmd.CommandText = "PRAGMA table_info(texts)";
+                    using var r = cmd.ExecuteReader();
+                    while (r.Read()) cols.Add(Convert.ToString(r.GetValue(1)) ?? "");
+                }
+                for (var i = 1; i <= 16; i++)
+                    if (cols.Contains("str" + i)) entry.StrColumns.Add(i - 1);
+
+                using (var cmd = entry.Conn.CreateCommand())
+                {
+                    cmd.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name='datas' LIMIT 1";
+                    entry.HasDatas = cmd.ExecuteScalar() != null;
+                }
+            }
+            catch { /* capability 조회 실패 시 기본(구형) 가정 */ }
+        }
+
         public void Close()
         {
-            foreach (var c in _conns) { try { c.Dispose(); } catch { } }
+            foreach (var e in _conns) { try { e.Conn.Dispose(); } catch { } }
             _conns.Clear();
             _paths.Clear();
             _nameCache.Clear();
@@ -73,11 +115,11 @@ namespace WindBotAIEditor.Services
         {
             var list = new List<string>();
             if (id <= 0) return list;
-            foreach (var conn in _conns)
+            foreach (var entry in _conns)
             {
                 try
                 {
-                    using var cmd = conn.CreateCommand();
+                    using var cmd = entry.Conn.CreateCommand();
                     cmd.CommandText = "SELECT name FROM texts WHERE id=$id LIMIT 1";
                     cmd.Parameters.AddWithValue("$id", id);
                     var o = cmd.ExecuteScalar();
@@ -96,11 +138,11 @@ namespace WindBotAIEditor.Services
             if (_nameCache.TryGetValue(id, out var cached)) return cached;
 
             string name = "";
-            foreach (var conn in _conns)
+            foreach (var entry in _conns)
             {
                 try
                 {
-                    using var cmd = conn.CreateCommand();
+                    using var cmd = entry.Conn.CreateCommand();
                     cmd.CommandText = "SELECT name FROM texts WHERE id=$id LIMIT 1";
                     cmd.Parameters.AddWithValue("$id", id);
                     var o = cmd.ExecuteScalar();
@@ -161,11 +203,11 @@ namespace WindBotAIEditor.Services
             var namesById = new Dictionary<int, HashSet<string>>();
             var idsByName = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var conn in _conns)
+            foreach (var entry in _conns)
             {
                 try
                 {
-                    using var cmd = conn.CreateCommand();
+                    using var cmd = entry.Conn.CreateCommand();
                     cmd.CommandText = "SELECT id, name FROM texts WHERE name IS NOT NULL AND name <> ''";
                     using var r = cmd.ExecuteReader();
                     while (r.Read())
@@ -213,15 +255,22 @@ namespace WindBotAIEditor.Services
             if (string.IsNullOrWhiteSpace(exactOrPartial)) return 0;
             var key = exactOrPartial.Trim();
 
-            foreach (var conn in _conns)
+            foreach (var entry in _conns)
             {
                 try
                 {
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = @"SELECT t.id FROM texts t LEFT JOIN datas d ON d.id=t.id
-                                        WHERE t.name=$n
-                                        ORDER BY (CASE WHEN d.alias IS NULL OR d.alias=0 THEN 0 ELSE 1 END), t.id
-                                        LIMIT 1";
+                    using var cmd = entry.Conn.CreateCommand();
+                    if (!entry.HasDatas)
+                    {
+                        cmd.CommandText = "SELECT t.id FROM texts t WHERE t.name=$n LIMIT 1";
+                    }
+                    else
+                    {
+                        cmd.CommandText = @"SELECT t.id FROM texts t LEFT JOIN datas d ON d.id=t.id
+                                            WHERE t.name=$n
+                                            ORDER BY (CASE WHEN d.alias IS NULL OR d.alias=0 THEN 0 ELSE 1 END), t.id
+                                            LIMIT 1";
+                    }
                     cmd.Parameters.AddWithValue("$n", key);
                     var o = cmd.ExecuteScalar();
                     if (o != null && o != DBNull.Value) return Convert.ToInt32(o);
@@ -254,22 +303,6 @@ namespace WindBotAIEditor.Services
             public string[] EffectStrings { get; set; } = new string[16];
         }
 
-        /// <summary>2026-11-01: texts.str1~str16 을 안전하게 읽는다(컬럼이 없는 구형 cdb 대응).</summary>
-        private static string[] BuildEffectStrings(System.Data.IDataRecord r)
-        {
-            var arr = new string[16];
-            for (var i = 0; i < 16; i++)
-            {
-                try
-                {
-                    var idx = 10 + i;
-                    arr[i] = (idx < r.FieldCount && !r.IsDBNull(idx)) ? (r.GetString(idx) ?? "") : "";
-                }
-                catch { arr[i] = ""; }
-            }
-            return arr;
-        }
-
         /// <summary>2026-11-01: 효과번호 n(0부터) 의 설명 문자열 — 없으면 빈 문자열.</summary>
         public string EffectText(int cardId, int index)
         {
@@ -279,22 +312,43 @@ namespace WindBotAIEditor.Services
             return info.EffectStrings[index] ?? "";
         }
 
+        /// <summary>
+        /// 2026-12-22 (P2-4): 연결별 capability 캐시를 써서 texts.str1~str16 중 **실제 존재하는 컬럼만** 조회한다.
+        /// 구형 cdb 에 strN 이 없어도 SELECT 실패로 카드 정보가 null 이 되지 않는다.
+        /// </summary>
+        private static string BuildInfoSql(ConnEntry entry)
+        {
+            var sb = new System.Text.StringBuilder();
+            if (entry.HasDatas)
+            {
+                sb.Append("SELECT t.id, t.name, t.desc, d.type, d.atk, d.def, d.level, d.race, d.attribute, d.alias");
+            }
+            else
+            {
+                sb.Append("SELECT t.id, t.name, t.desc, 0, 0, 0, 0, 0, 0, 0");
+            }
+            foreach (var idx in entry.StrColumns)
+                sb.Append(", t.str").Append(idx + 1);
+            if (entry.HasDatas)
+                sb.Append(" FROM texts t LEFT JOIN datas d ON d.id = t.id WHERE t.id=$id LIMIT 1");
+            else
+                sb.Append(" FROM texts t WHERE t.id=$id LIMIT 1");
+            return sb.ToString();
+        }
+
         public CardInfo? Info(int id)
         {
             if (id <= 0) return null;
-            foreach (var conn in _conns)
+            foreach (var entry in _conns)
             {
                 try
                 {
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = @"SELECT t.id, t.name, t.desc, d.type, d.atk, d.def, d.level, d.race, d.attribute, d.alias,
-                                               t.str1, t.str2, t.str3, t.str4, t.str5, t.str6, t.str7, t.str8,
-                                               t.str9, t.str10, t.str11, t.str12, t.str13, t.str14, t.str15, t.str16
-                                        FROM texts t LEFT JOIN datas d ON d.id = t.id WHERE t.id=$id LIMIT 1";
+                    using var cmd = entry.Conn.CreateCommand();
+                    cmd.CommandText = BuildInfoSql(entry);
                     cmd.Parameters.AddWithValue("$id", id);
                     using var r = cmd.ExecuteReader();
                     if (!r.Read()) continue;
-                    return new CardInfo
+                    var info = new CardInfo
                     {
                         Id = r.GetInt32(0),
                         Name = r.IsDBNull(1) ? "" : r.GetString(1),
@@ -306,9 +360,21 @@ namespace WindBotAIEditor.Services
                         Race = r.IsDBNull(7) ? 0 : r.GetInt64(7),
                         Attribute = r.IsDBNull(8) ? 0 : r.GetInt32(8),
                         Alias = r.IsDBNull(9) ? 0 : r.GetInt32(9),
-                        Source = conn.DataSource,
-                        EffectStrings = BuildEffectStrings(r)
+                        Source = entry.Path
                     };
+                    for (var j = 0; j < entry.StrColumns.Count; j++)
+                    {
+                        var col = 10 + j;
+                        var effIdx = entry.StrColumns[j];
+                        try
+                        {
+                            info.EffectStrings[effIdx] = (col < r.FieldCount && !r.IsDBNull(col))
+                                ? (Convert.ToString(r.GetValue(col)) ?? "")
+                                : "";
+                        }
+                        catch { info.EffectStrings[effIdx] = ""; }
+                    }
+                    return info;
                 }
                 catch { }
             }
@@ -335,23 +401,29 @@ namespace WindBotAIEditor.Services
             var seen = new HashSet<int>();
             if (!IsOpen) return results;
 
-            foreach (var conn in _conns)
+            foreach (var entry in _conns)
             {
+                var conn = entry.Conn;
                 try
                 {
                     using var cmd = conn.CreateCommand();
+                    var fromSql = entry.HasDatas
+                        ? "FROM texts t LEFT JOIN datas d ON d.id=t.id"
+                        : "FROM texts t";
+                    var colsSql = entry.HasDatas
+                        ? "SELECT t.id, t.name, d.type, d.atk, d.def, d.level"
+                        : "SELECT t.id, t.name, 0, 0, 0, 0";
                     if (string.IsNullOrWhiteSpace(keyword))
                     {
-                        cmd.CommandText = @"SELECT t.id, t.name, d.type, d.atk, d.def, d.level
-                                            FROM texts t LEFT JOIN datas d ON d.id=t.id
-                                            WHERE t.name IS NOT NULL AND t.name <> '' ORDER BY t.id LIMIT $lim";
+                        cmd.CommandText = colsSql + " " + fromSql +
+                                            " WHERE t.name IS NOT NULL AND t.name <> '' ORDER BY t.id LIMIT $lim";
                     }
                     else
                     {
-                        cmd.CommandText = @"SELECT t.id, t.name, d.type, d.atk, d.def, d.level
-                                            FROM texts t LEFT JOIN datas d ON d.id=t.id
-                                            WHERE t.name LIKE $kw ORDER BY length(t.name), t.id LIMIT $lim";
-                        cmd.Parameters.AddWithValue("$kw", "%" + keyword.Trim() + "%");
+                        // 2026-12-22 (P2-4): LIKE 와일드카드(%/_/\) 이스케이프 — 사용자가 입력한 %/_ 를 리터럴로 검색
+                        cmd.CommandText = colsSql + " " + fromSql +
+                                            @" WHERE t.name LIKE $kw ESCAPE '\' ORDER BY length(t.name), t.id LIMIT $lim";
+                        cmd.Parameters.AddWithValue("$kw", "%" + EscapeLike(keyword.Trim()) + "%");
                     }
                     cmd.Parameters.AddWithValue("$lim", limit);
 
@@ -379,6 +451,13 @@ namespace WindBotAIEditor.Services
                 catch { }
             }
             return results;
+        }
+
+        /// <summary>LIKE 패턴에서 %, _, \ 를 리터럴로 취급하도록 이스케이프한다(ESCAPE '\' 와 함께 사용).</summary>
+        private static string EscapeLike(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
         }
 
         /// <summary>

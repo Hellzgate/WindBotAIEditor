@@ -197,6 +197,35 @@ namespace WindBotAIEditor.Services
                 Message = $"Executors: {executors.Length}개" + (executors.Length > 0 ? " → " + string.Join(", ", executors) : " (없음 — 기본 51개 엔진만 동작)")
             });
 
+            // 2026-12-22 (P2-6): 중복 봇 이름 검사
+            foreach (var g in bots.Where(b => !string.IsNullOrWhiteSpace(b.Name))
+                                  .GroupBy(b => b.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+                                  .Where(g => g.Count() > 1))
+                issues.Add(new Issue { Level = "warn", Message = $"봇 이름 중복: \"{g.Key}\" ({g.Count()}개 항목)" });
+
+            // 덱 장수 검사 (메인 40~60 / 엑스트라·사이드 최대 15) — 같은 파일은 한 번만 검사
+            var checkedDecks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void CheckDeckCounts(string deckPath)
+            {
+                if (!checkedDecks.Add(deckPath)) return;
+                try
+                {
+                    var content = File.ReadAllText(deckPath, Encoding.UTF8);
+                    var (main, extra, side) = CountDeck(content);
+                    var name = Path.GetFileName(deckPath);
+                    if (main < 40 || main > 60)
+                        issues.Add(new Issue { Level = "warn", Message = $"덱 '{name}' 메인 덱 {main}장 (정상 40~60장)" });
+                    if (extra > 15)
+                        issues.Add(new Issue { Level = "warn", Message = $"덱 '{name}' 엑스트라 덱 {extra}장 (최대 15장)" });
+                    if (side > 15)
+                        issues.Add(new Issue { Level = "warn", Message = $"덱 '{name}' 사이드 덱 {side}장 (최대 15장)" });
+                }
+                catch (Exception ex)
+                {
+                    issues.Add(new Issue { Level = "warn", Message = $"덱 '{Path.GetFileName(deckPath)}' 읽기 실패: {ex.Message}" });
+                }
+            }
+
             foreach (var b in bots)
             {
                 if (string.IsNullOrWhiteSpace(b.Name))
@@ -205,16 +234,24 @@ namespace WindBotAIEditor.Services
                 var deckPath = DeckPath(b.Deck);
                 if (!File.Exists(deckPath))
                     issues.Add(new Issue { Level = "error", Message = $"'{b.Name}' 덱 파일 없음: {Path.GetFileName(deckPath)}" });
+                else
+                    CheckDeckCounts(deckPath);
             }
 
             var deckFiles = ListDecks();
             issues.Add(new Issue { Level = "info", Message = $"Decks: {deckFiles.Length}개 파일" });
+            foreach (var d in deckFiles)
+            {
+                var full = Path.Combine(DecksDir, d);
+                if (File.Exists(full)) CheckDeckCounts(full);
+            }
 
             // 커스텀 엔진(Executors/*.dll) ↔ bots.json deck 이름 연결 검사
             // WindBot 은 "<deck>Executor" 타입을 찾아 덱을 구성하므로 두 이름이 일치해야 한다.
             foreach (var dll in executors)
             {
-                var baseName = Path.GetFileNameWithoutExtension(dll);
+                var clsName = Path.GetFileNameWithoutExtension(dll);
+                var baseName = clsName;
                 if (baseName == null) continue;
                 if (baseName.EndsWith("Executor", StringComparison.OrdinalIgnoreCase))
                     baseName = baseName[..^"Executor".Length];
@@ -227,6 +264,56 @@ namespace WindBotAIEditor.Services
                     });
                 else
                     issues.Add(new Issue { Level = "ok", Message = $"엔진 '{dll}' ↔ bot deck \"{baseName}\" 연결됨" });
+
+                // 2026-12-22 (P2-6): DLL 빌드 스탬프 신선도 — _src/<cls>.rules.json 해시와 build.json 비교
+                var srcDir = Path.Combine(ExecutorsDir, "_src");
+                var stem = clsName!;
+                var rulesPath = Path.Combine(srcDir, stem + ".rules.json");
+                if (!File.Exists(rulesPath))
+                {
+                    var alt = Path.Combine(srcDir, baseName + ".rules.json");
+                    if (File.Exists(alt)) { stem = baseName; rulesPath = alt; }
+                }
+                if (File.Exists(rulesPath))
+                {
+                    var stampPath = Path.Combine(srcDir, stem + ".build.json");
+                    if (!File.Exists(stampPath))
+                    {
+                        issues.Add(new Issue
+                        {
+                            Level = "warn",
+                            Message = $"DLL 스탬프 없음: '{dll}' — 규칙 '{stem}.rules.json' 있음 ([생성 + 컴파일] 필요)"
+                        });
+                    }
+                    else
+                    {
+                        try
+                        {
+                            var stamp = File.ReadAllText(stampPath, Encoding.UTF8);
+                            var stamped = "";
+                            try
+                            {
+                                using var doc = JsonDocument.Parse(stamp);
+                                if (doc.RootElement.TryGetProperty("rulesSha256", out var h))
+                                    stamped = h.GetString() ?? "";
+                            }
+                            catch { }
+                            var current = PluginBuilder.Sha256File(rulesPath);
+                            if (stamped.Length == 0 || !string.Equals(stamped.Trim(), current, StringComparison.OrdinalIgnoreCase))
+                                issues.Add(new Issue
+                                {
+                                    Level = "warn",
+                                    Message = $"DLL 스탬프 신선도: '{dll}' 이 규칙 '{stem}.rules.json' 보다 오래됐습니다 ([생성 + 컴파일] 필요)"
+                                });
+                            else
+                                issues.Add(new Issue { Level = "ok", Message = $"DLL 스탬프 최신: '{dll}'" });
+                        }
+                        catch (Exception ex)
+                        {
+                            issues.Add(new Issue { Level = "warn", Message = $"DLL 스탬프 읽기 실패: '{dll}' — {ex.Message}" });
+                        }
+                    }
+                }
             }
 
 

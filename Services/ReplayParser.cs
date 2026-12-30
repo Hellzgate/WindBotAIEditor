@@ -77,6 +77,15 @@ namespace WindBotAIEditor.Services
         /// <summary>MSG_NEW_TURN 개수 = 듀얼 턴 수</summary>
         public int TurnCount { get; set; }
 
+        /// <summary>2026-12-22 (P2-3): 패킷 스트림에서 손상/잘린 패킷을 만났는지</summary>
+        public bool CorruptPacket { get; set; }
+
+        /// <summary>2026-12-22 (P2-3): 손상 패킷 진단 메시지 (정상이면 빈 문자열)</summary>
+        public string CorruptMessage { get; set; } = "";
+
+        /// <summary>2026-12-22 (P2-3): 손상이 감지된 스트림 오프셋 (스트림 시작 기준, 모르면 -1)</summary>
+        public int CorruptOffset { get; set; } = -1;
+
         public List<ReplayPacket> Packets { get; set; } = new List<ReplayPacket>();
 
         public int PacketCount => Packets.Count;
@@ -547,12 +556,27 @@ namespace WindBotAIEditor.Services
         {
             while (r.Remaining > 0)
             {
-                // 남은 바이트가 헤더(1+4)보다 짧으면 스트림 끝으로 본다 (EDOPro 와 같은 관대한 처리)
-                if (r.Remaining < 5) break;
+                var packetStart = r.Position;
+
+                // 2026-12-22 (P2-3): 잘린 패킷을 조용히 버리지 않고 CorruptPacket/CorruptMessage 로 노출한다.
+                if (r.Remaining < 5)
+                {
+                    file.CorruptPacket = true;
+                    file.CorruptOffset = packetStart;
+                    file.CorruptMessage = "스트림 끝에 잘린 패킷 헤더 " + r.Remaining + "바이트가 남아 있습니다 (오프셋 " + packetStart + ").";
+                    break;
+                }
 
                 var message = r.U8();
                 var len = r.U32();
-                if (len > r.Remaining) break;   // 잘린 마지막 패킷 → 무시
+                if (len > (uint)r.Remaining)
+                {
+                    file.CorruptPacket = true;
+                    file.CorruptOffset = packetStart;
+                    file.CorruptMessage = "패킷 " + ReplayMsg.Name(message) + " 길이 " + len +
+                                          " 가 남은 " + r.Remaining + "바이트보다 큽니다 (오프셋 " + packetStart + ").";
+                    break;
+                }
 
                 var data = r.Bytes((int)len);
                 file.Packets.Add(new ReplayPacket { Message = message, Data = data });

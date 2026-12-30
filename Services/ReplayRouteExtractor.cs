@@ -14,7 +14,7 @@ namespace WindBotAIEditor.Services
         /// <summary>듀얼 턴 번호 (MSG_NEW_TURN 기준 1..N)</summary>
         public int Turn { get; set; }
 
-        /// <summary>"first" = 내 첫 턴(선공 루트) / "second" = 내 두 번째 턴(후공 루트)</summary>
+        /// <summary>"first" = 선공 트랙(내가 선공) / "second" = 후공 트랙(내가 후공)</summary>
         public string Track { get; set; } = "first";
 
         /// <summary>카드 ID</summary>
@@ -74,12 +74,15 @@ namespace WindBotAIEditor.Services
     /// <summary>
     /// 리플레이 패킷(MSG_*) → 전개 루트 단계.
     ///
-    /// 규칙 (B-3 확정):
+    /// 규칙 (B-3 확정 · 2026-12-22 P0-1 수정):
     /// · 내 쪽(컨트롤러 == mySide)만 기록한다.
     /// · 내 턴(MSG_NEW_TURN 의 턴 플레이어 == mySide)에서 한 행동만 기록한다.
     ///   상대 턴에 내 카드가 발동한 것(패트랩 등)은 전개 루트가 아니므로 버린다.
-    /// · 내 1번째 턴 → "first"(선공 루트), 내 2번째 턴 → "second"(후공 루트).
-    ///   그 뒤 턴은 루트 하나로 표현할 수 없어 기록하지 않는다(개수만 보고).
+    /// · 트랙은 **내 턴 순번이 아니라 실제 선공/후공**으로 정한다.
+    ///   내 첫 턴의 듀얼 턴 번호(MyFirstTurnNumber)가 1이면 내가 선공 → 내 1·2번째 턴 모두 "first".
+    ///   아니면(내가 후공, 첫 턴 = 2턴) → 내 1·2번째 턴 모두 "second".
+    ///   (생성 코드의 OnRouteFirst() = Duel.IsFirst, OnRouteSecond() = !Duel.IsFirst 와 같은 기준)
+    /// · 내 3번째 턴부터는 루트 하나로 표현할 수 없어 기록하지 않는다(개수만 보고).
     /// · 같은 턴에 같은 카드·같은 행동이 연속으로 오면 1회로 합친다.
     ///
     /// 메시지 본문 레이아웃 (출처: gframe/duelclient.cpp, gframe/core_utils.cpp — 비압축/비호환 모드):
@@ -169,10 +172,13 @@ namespace WindBotAIEditor.Services
                 var controller = p.U8(4);
                 if (code <= 0 || controller != mySide) continue;
 
+                // P0-1: 내 턴 순번(myTurn)이 아니라 실제 선공/후공으로 트랙을 정한다.
+                // 내가 후공이면 첫 번째 내 턴(2턴)부터 후공 루트("second")로 들어가야 한다.
+                var track = result.IWasFirstPlayer ? "first" : "second";
                 var item = new ReplayAction
                 {
                     Turn = turn,
-                    Track = myTurn == 1 ? "first" : "second",
+                    Track = track,
                     Card = code,
                     Action = action,
                     Note = TurnNote(turn, location)

@@ -50,7 +50,7 @@ namespace WindBotAIEditor.Services
             if (dialog.Length > 0 && !File.Exists(dialog)) dialog = "";
             if (dialog.Length == 0) dialogFile = "";
 
-            var temp = Path.Combine(Path.GetTempPath(), "wbbot_" + Guid.NewGuid().ToString("N"));
+            var temp = PluginBuilder.CreateTempWorkDir("wbbot");
             try
             {
                 var wb = Path.Combine(temp, "WindBot");
@@ -112,7 +112,7 @@ namespace WindBotAIEditor.Services
         /// 내보내기 전 경고 — DLL 이 **현재 규칙 파일 내용**으로 빌드된 것인지 확인한다.
         /// (파일 수정시각 비교는 규칙을 '저장만' 해도 오탐이 나서, 빌드 스탬프의 해시와 비교한다)
         /// </summary>
-        public static string StaleWarning(WindBotProject project, BotEntry bot)
+        public static string StaleWarning(WindBotProject project, BotEntry bot, string? rulesSha256Override = null)
         {
             try
             {
@@ -126,8 +126,10 @@ namespace WindBotAIEditor.Services
                     return "실행기 DLL 의 빌드 기록이 없습니다(구버전). [생성 + 컴파일] 후 다시 내보내세요.";
                 var stamp = File.ReadAllText(stampPath, Encoding.UTF8);
                 var m = System.Text.RegularExpressions.Regex.Match(stamp, "\"rulesSha256\"\\s*:\\s*\"([0-9A-Fa-f]*)\"");
-                var stamped = m.Success ? m.Groups[1].Value : "";
-                var current = PluginBuilder.Sha256File(rulesPath);
+                var stamped = m.Success ? m.Groups[1].Value.Trim() : "";
+                var current = !string.IsNullOrWhiteSpace(rulesSha256Override)
+                    ? rulesSha256Override!.Trim()
+                    : PluginBuilder.Sha256File(rulesPath);
                 if (stamped.Length == 0 || !string.Equals(stamped, current, StringComparison.OrdinalIgnoreCase))
                     return "규칙 파일이 실행기 DLL 보다 나중에 변경되었습니다. [생성 + 컴파일] 후 다시 내보내세요.";
             }
