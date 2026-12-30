@@ -807,7 +807,7 @@ namespace WindBotAIEditor.Services
                         sb.AppendLine("                    for (int i = 0; i < Enemy.MonsterZone.Length; i++)");
                         sb.AppendLine("                    {");
                         sb.AppendLine("                        ClientCard tm = Enemy.MonsterZone[i];");
-                        sb.AppendLine("                        if (tm != null && !tm.IsFacedown() && (tm.Type & 0x4000000) != 0) tokenLinked |= tm.GetLinkedZones();");
+                        sb.AppendLine("                        if (tm != null && !tm.IsFacedown() && (tm.Type & 0x4000000) != 0) tokenLinked |= MirrorEnemyLinkedZones(tm.GetLinkedZones());");
                         sb.AppendLine("                    }");
                         sb.AppendLine("                if ((available & ~tokenLinked) != 0) tokenPool = available & ~tokenLinked;   // R11: 링크 존 회피, 전부 막히면 원본 폴백");
                     }
@@ -870,7 +870,7 @@ namespace WindBotAIEditor.Services
                     sb.AppendLine("                    for (int i = 0; i < Enemy.MonsterZone.Length; i++)");
                     sb.AppendLine("                    {");
                     sb.AppendLine("                        ClientCard e = Enemy.MonsterZone[i];");
-                    sb.AppendLine("                        if (e != null && (e.Type & 0x4000000) != 0) enemyLinked |= e.GetLinkedZones();");
+                    sb.AppendLine("                        if (e != null && (e.Type & 0x4000000) != 0) enemyLinked |= MirrorEnemyLinkedZones(e.GetLinkedZones());");
                     sb.AppendLine("                    }");
                     sb.AppendLine("                int ourLinked = 0;");
                     sb.AppendLine("                if (Bot.MonsterZone != null)");
@@ -895,6 +895,19 @@ namespace WindBotAIEditor.Services
                 }
                 sb.AppendLine("            return base.OnSelectPlace(cardId, player, location, available);");
                 sb.AppendLine("        }");
+                // R11: 적 링크 마스크 미러 — ClientCard.GetLinkedZones() 는 저비트 0..6 이 그 카드 컨트롤러 시점
+                // (적 카드면 내 시점과 좌우 반대: z0↔z4, z1↔z3, z2↔z2, z5↔z6), 고비트 16..22 는 이미 상대(내) 시점.
+                if (p.LinkPlaceAware || (hasTokenPlace && p.TokenAvoidLinkedZones))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("        // R11: 적 링크 마스크를 내 시점으로 변환 (저비트 미러 + 고비트는 이미 내 시점)");
+                    sb.AppendLine("        private static int MirrorEnemyLinkedZones(int mask)");
+                    sb.AppendLine("        {");
+                    sb.AppendLine("            int low = mask & 0x7F;");
+                    sb.AppendLine("            int mirrored = ((low & 1) << 4) | ((low & 2) << 2) | (low & 4) | ((low & 8) >> 2) | ((low & 16) >> 4) | ((low & 32) << 1) | ((low & 64) >> 1);");
+                    sb.AppendLine("            return mirrored | ((mask >> 16) & 0x7F);");
+                    sb.AppendLine("        }");
+                }
                 if (zoneActions.Count > 0)
                 {
                     sb.AppendLine();
