@@ -316,7 +316,12 @@ namespace WindBotAIEditor.Services
             if (!string.IsNullOrWhiteSpace(p.RawMembers))
             {
                 sb.AppendLine("        // ---- 포팅 원본 멤버 (" + (string.IsNullOrWhiteSpace(p.ScaffoldSource) ? "scaffold" : System.IO.Path.GetFileName(p.ScaffoldSource)) + ") ----");
-                var rawMembers = AdaptRawCodeForIceygo(p.RawMembers, ctx);
+                // R11 Commit 1: iceygo + 목록형 선택 콜백 존재 시에만 raw OnBattle → _AttackParity 패리티 변환
+                bool rawAttackParity = ctx.IsIceygo && choices.Any(c =>
+                    c.On != "SelectYesNo" && c.On != "SelectOption" && c.On != "AnnounceCard"
+                    && c.On != "SelectPlace" && c.On != "SelectPosition"
+                    && CallbackSig.ContainsKey(c.On));
+                var rawMembers = AdaptRawCodeForIceygo(p.RawMembers, ctx, rawAttackParity);
                 foreach (var ln in rawMembers.Replace("\r\n", "\n").Split('\n'))
                     sb.AppendLine("        " + ln.TrimEnd());
                 sb.AppendLine();
@@ -2236,7 +2241,7 @@ namespace WindBotAIEditor.Services
             if (needEffectUsed) EmitEffectUsedHelpers(sb, debugLog);   // 2026-11-01: 이번 턴 효과 사용 몬스터
             if (needChainLastDisabled || needChainHasDisabled) EmitChainDisabledHelpers(sb, needChainLastDisabled, needChainHasDisabled);   // 2026-10-30
             if (needChainLastMonster) EmitChainLastMonsterHelper(sb);   // 2026-11-01: 체인 마지막 = 상대 필드 몬스터
-            if (needPick) EmitAttackTargetHelper(sb);   // B-35: 공격 대상 기본 정책
+            if (needPick) EmitAttackTargetHelper(sb, ctx.IsIceygo);   // B-35: 공격 대상 기본 정책 (+ R11 iceygo 공격 대상 패리티)
             if (needTheme) EmitThemeHelpers(sb, needThemeMonster);
             if (needThemeExcept) EmitThemeExceptHelpers(sb);   // B-32
             if (needExtraHas) EmitExtraHasHelper(sb);
@@ -3429,8 +3434,8 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine();
                 return;
             }
-            // R10: iceygo 한정 — 비대상 선택(소재 4종·릴리스)에서 대상 내성 체크를 스킵하고, 필터 후 min 미만이면 원본 후보로 복원
-            sb.AppendLine("        // R10: iceygo 한정 — 비대상 선택(소재 511/512/513/533·릴리스 500) 대상 내성 스킵 + 후보 증발(min 미만) 안전 복원");
+            // R10/R11: iceygo 한정 — 비대상 선택(소재 4종·릴리스/파괴)에서 대상 내성 체크를 스킵하고, 필터 후 min 미만이면 원본 후보로 복원
+            sb.AppendLine("        // R10/R11: iceygo 한정 — 비대상 선택(소재 511/512/513/533·릴리스 500·파괴 502) 동적 대상 내성 스킵 + 필드 밖/아군/뒷면 보존 + 후보 증발(min 미만) 안전 복원");
             sb.AppendLine("        private static IList<ClientCard> FilterResistant(IList<ClientCard> cards, int hint, int min)");
             sb.AppendLine("        {");
             sb.AppendLine("            IList<ClientCard> result = new List<ClientCard>();");
@@ -3438,15 +3443,22 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("            if (hint == HintMsg.FusionMaterial || hint == HintMsg.SynchroMaterial || hint == HintMsg.XyzMaterial || hint == HintMsg.LinkMaterial)");
             sb.AppendLine("                return new List<ClientCard>(cards);   // 소재 선택은 비대상 — OCG 코어가 불법 소재를 이미 제외하고 후보를 넘긴다");
             sb.AppendLine("            bool isRelease = hint == HintMsg.Release;");
+            sb.AppendLine("            bool isDestroy = hint == HintMsg.Destroy;");
             sb.AppendLine("            for (int i = 0; i < cards.Count; i++)");
             sb.AppendLine("            {");
             sb.AppendLine("                ClientCard c = cards[i];");
             sb.AppendLine("                if (c == null) continue;");
+            sb.AppendLine("                if (c.Controller != 1 || (c.Location & CardLocation.Onfield) == 0 || c.IsFacedown()) { result.Add(c); continue; }   // R11: 상대 필드 앞면만 내성 검사(묘지/패/제외/아군/뒷면 보존)");
             sb.AppendLine("                if (c.Data != null && (c.Data.Type & 0x1) != 0)   // 몬스터");
             sb.AppendLine("                {");
             sb.AppendLine("                    if (isRelease)");
             sb.AppendLine("                    {");
             sb.AppendLine("                        if (c.IsMonsterInvincible()) continue;   // 릴리스(비대상): 전투 무적만 유지");
+            sb.AppendLine("                    }");
+            sb.AppendLine("                    else if (isDestroy)");
+            sb.AppendLine("                    {");
+            sb.AppendLine("                        // R11: 파괴(502)는 비대상일 수 있다 → Spright Elf 등 동적 링크 대상 내성(IsShouldNotBeTarget) 스킵, 정적 enum 완전 내성만 유지");
+            sb.AppendLine("                        if (c.IsMonsterInvincible() || c.IsShouldNotBeMonsterTarget() || (!c.IsDisabled() && c.IsFaceup() && !c.HasType(CardType.Normal) && Enum.IsDefined(typeof(WindBot.Game.AI.Enums.ShouldNotBeTarget), c.Id))) continue;");
             sb.AppendLine("                    }");
             sb.AppendLine("                    else if (c.IsMonsterInvincible() || c.IsShouldNotBeTarget() || c.IsShouldNotBeMonsterTarget()) continue;");
             sb.AppendLine("                }");
@@ -3522,7 +3534,7 @@ namespace WindBotAIEditor.Services
         /// 1차: <c>myAtk &gt; pow</c>인 후보만(공격자 생존), 위협도(ATK) 최대 → 동률이면 소모 최소(전투력 최소).
         /// 2차: 이길 대상이 없으면 피해 최소화(전투력 최소)로 폴백한다(OnBattle이 먼저 걸러내는 경로).
         /// </summary>
-        private static void EmitAttackTargetHelper(StringBuilder sb)
+        private static void EmitAttackTargetHelper(StringBuilder sb, bool iceygo = false)
         {
             sb.AppendLine("        // B-35: 공격 대상 기본 정책 — 이길 수 있는 상대(방어력 반영), 없으면 최소 피해 폴백");
             sb.AppendLine("        private IList<ClientCard> PickAttackTarget(IList<ClientCard> cards)");
@@ -3564,6 +3576,73 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("            if (best != null) picked.Add(best);");
             sb.AppendLine("            return picked;");
             sb.AppendLine("        }");
+            if (iceygo)
+            {
+                // R11 Commit 1: iceygo 전용 — 공격자 지정 공격 대상 헬퍼 + 2인자 AI.Attack 패리티 + OnSelectAttackTarget 오버라이드
+                sb.AppendLine("        // R11: iceygo — 공격자 지정 공격 대상 기본 정책(legacy OnSelectCard hint=549 와 동일 로직)");
+                sb.AppendLine("        private IList<ClientCard> PickAttackTargetFor(ClientCard attacker, IList<ClientCard> cards)");
+                sb.AppendLine("        {");
+                sb.AppendLine("            List<ClientCard> picked = new List<ClientCard>();");
+                sb.AppendLine("            if (cards == null || cards.Count == 0) return picked;");
+                sb.AppendLine("            int myAtk = (attacker != null ? attacker.Attack : 0);");
+                sb.AppendLine("            ClientCard best = null;");
+                sb.AppendLine("            int bestThreat = -1;");
+                sb.AppendLine("            int bestPow = int.MaxValue;");
+                sb.AppendLine("            for (int i = 0; i < cards.Count; i++)");
+                sb.AppendLine("            {");
+                sb.AppendLine("                ClientCard c = cards[i];");
+                sb.AppendLine("                if (c == null) continue;");
+                sb.AppendLine("                int pow = c.IsDefense() ? c.Defense : c.Attack;");
+                sb.AppendLine("                if (myAtk <= pow) continue;   // 동률(상호 파괴)도 제외");
+                sb.AppendLine("                int threat = c.Attack;");
+                sb.AppendLine("                if (threat > bestThreat || (threat == bestThreat && pow < bestPow))");
+                sb.AppendLine("                {");
+                sb.AppendLine("                    best = c;");
+                sb.AppendLine("                    bestThreat = threat;");
+                sb.AppendLine("                    bestPow = pow;");
+                sb.AppendLine("                }");
+                sb.AppendLine("            }");
+                sb.AppendLine("            if (best != null) { picked.Add(best); return picked; }");
+                sb.AppendLine("            // 이길 대상 없음 → 피해 최소(전투력 최소) 후보로 폴백");
+                sb.AppendLine("            int fallbackPow = int.MaxValue;");
+                sb.AppendLine("            for (int i = 0; i < cards.Count; i++)");
+                sb.AppendLine("            {");
+                sb.AppendLine("                ClientCard c = cards[i];");
+                sb.AppendLine("                if (c == null) continue;");
+                sb.AppendLine("                int pow = c.IsDefense() ? c.Defense : c.Attack;");
+                sb.AppendLine("                if (pow < fallbackPow)");
+                sb.AppendLine("                {");
+                sb.AppendLine("                    fallbackPow = pow;");
+                sb.AppendLine("                    best = c;");
+                sb.AppendLine("                }");
+                sb.AppendLine("            }");
+                sb.AppendLine("            if (best != null) picked.Add(best);");
+                sb.AppendLine("            return picked;");
+                sb.AppendLine("        }");
+                sb.AppendLine();
+                sb.AppendLine("        private IList<ClientCard> _lastDefenders;   // R11: OnBattle 진행 중 defenders 저장");
+                sb.AppendLine();
+                sb.AppendLine("        // R11: iceygo — 2인자 AI.Attack 을 legacy OnSelectCard(hint=549) PickAttackTarget 선택으로 패리티");
+                sb.AppendLine("        private BattlePhaseAction _AttackParity(ClientCard attacker, ClientCard defender)");
+                sb.AppendLine("        {");
+                sb.AppendLine("            if (defender != null && attacker != null && _lastDefenders != null && _lastDefenders.Count > 0)");
+                sb.AppendLine("            {");
+                sb.AppendLine("                IList<ClientCard> picked = PickAttackTargetFor(attacker, _lastDefenders);");
+                sb.AppendLine("                if (picked != null && picked.Count > 0) defender = picked[0];");
+                sb.AppendLine("            }");
+                sb.AppendLine("            return AI.Attack(attacker, defender);");
+                sb.AppendLine("        }");
+                sb.AppendLine();
+                sb.AppendLine("        public override BattlePhaseAction OnSelectAttackTarget(ClientCard attacker, IList<ClientCard> defenders)");
+                sb.AppendLine("        {");
+                sb.AppendLine("            if (attacker != null && defenders != null && defenders.Count > 0)");
+                sb.AppendLine("            {");
+                sb.AppendLine("                IList<ClientCard> picked = PickAttackTargetFor(attacker, defenders);");
+                sb.AppendLine("                if (picked != null && picked.Count > 0) return AI.Attack(attacker, picked[0]);");
+                sb.AppendLine("            }");
+                sb.AppendLine("            return base.OnSelectAttackTarget(attacker, defenders);");
+                sb.AppendLine("        }");
+            }
             sb.AppendLine();
         }
 
@@ -5240,7 +5319,7 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
         /// <para>legacy 타깃은 원문 그대로(무회귀). iceygo 만 ① raw64 desc 비교 → ConvertDesc64, ② options.Contains(raw64) → NormalizeOptionDesc,
         /// ③ Battle != null &amp;&amp; Battle.CanMainPhaseTwo → _CanMainPhaseTwo(), ④ x.Overlays.Count / x.Overlays[i] → 무-LINQ 헬퍼.</para>
         /// </summary>
-        private static string AdaptRawCodeForIceygo(string code, GeneratorContext ctx)
+        private static string AdaptRawCodeForIceygo(string code, GeneratorContext ctx, bool attackParity = false)
         {
             if (!ctx.IsIceygo || string.IsNullOrEmpty(code)) return code;
 
@@ -5263,6 +5342,10 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
             code = Regex.Replace(code, @"\b([A-Za-z_]\w*)\.Overlays\.Count\b", "_OverlayCount($1)");
             code = Regex.Replace(code, @"\b([A-Za-z_]\w*)\.Overlays\[([^\]]+)\]", "_OverlayList($1)[$2]");
 
+            // 4b) R11 Commit 1: iceygo + 목록형 선택 콜백 존재 시 rawMembers OnBattle → _RawOnBattle 리네임 + 얇은 OnBattle 래퍼
+            //     + _RawOnBattle 내부의 2인자 AI.Attack(a, d) 만 _AttackParity(a, d) 로 치환 (중첩 괄호 안전 파서).
+            if (attackParity) code = ApplyRawBattleParity(code);
+
             // 5) 잔존 10자리 이상 정수 리터럴 중 int32 범위 초과 또는 L 접미사(= 미변환 raw64)만 경고 기록
             //    (변환된 int32 desc 는 10자리일 수 있다 — 예: 1226092993 — 오탐 금지)
             foreach (Match rem in Regex.Matches(code, @"(?<![\w.])\d{10,}L?(?![\w.])"))
@@ -5276,6 +5359,212 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
             }
 
             return code;
+        }
+
+        /// <summary>
+        /// R11 Commit 1: rawMembers 의 OnBattle 오버라이드를 _RawOnBattle 로 리네임하고
+        /// _lastDefenders 저장/해제 래퍼를 앞에 삽입한 뒤, 그 본문 안의 2인자 AI.Attack(a, d) 만 _AttackParity(a, d) 로 바꾼다.
+        /// 1인자 AI.Attack(a)(직공)과 2인자라도 d == null 인 직공 호출은 호출 형태를 유지한다(런타임 _AttackParity 가 통과).
+        /// </summary>
+        private static string ApplyRawBattleParity(string code)
+        {
+            if (string.IsNullOrEmpty(code)) return code;
+            var m = Regex.Match(code, @"public\s+override\s+BattlePhaseAction\s+OnBattle\s*\(");
+            if (!m.Success) return code;
+            int parenOpen = code.IndexOf('(', m.Index);
+            int parenClose = FindBalancedForward(code, parenOpen, '(', ')');
+            if (parenOpen < 0 || parenClose < 0) return code;
+            int braceOpen = code.IndexOf('{', parenClose);
+            if (braceOpen < 0) return code;
+            int braceClose = FindBalancedForward(code, braceOpen, '{', '}');
+            if (braceClose < 0) return code;
+
+            string decl = code.Substring(m.Index, parenClose - m.Index + 1);
+            int nameIdx = decl.IndexOf("OnBattle", StringComparison.Ordinal);
+            if (nameIdx < 0) return code;
+            // "public override BattlePhaseAction OnBattle(...)" → "private BattlePhaseAction _RawOnBattle(...)"
+            string renamedDecl = "private BattlePhaseAction _RawOnBattle" + decl.Substring(nameIdx + "OnBattle".Length);
+            string body = code.Substring(braceOpen, braceClose - braceOpen + 1);
+            string newBody = ReplaceTwoArgAiAttack(body);
+            string wrapper =
+                "public override BattlePhaseAction OnBattle(IList<ClientCard> attackers, IList<ClientCard> defenders)\n" +
+                "{\n" +
+                "    _lastDefenders = defenders;\n" +
+                "    try { return _RawOnBattle(attackers, defenders); }\n" +
+                "    finally { _lastDefenders = null; }\n" +
+                "}\n\n";
+            return code.Substring(0, m.Index) + wrapper + renamedDecl
+                + code.Substring(parenClose + 1, braceOpen - (parenClose + 1)) + newBody
+                + code.Substring(braceClose + 1);
+        }
+
+        private static string ReplaceTwoArgAiAttack(string body)
+        {
+            var sb = new StringBuilder(body.Length + 16);
+            int i = 0;
+            int n = body.Length;
+            while (i < n)
+            {
+                char ch = body[i];
+                // comments / string / char literals copied verbatim
+                if (ch == '/' && i + 1 < n && body[i + 1] == '/')
+                {
+                    int e = SkipLineComment(body, i);
+                    sb.Append(body, i, e - i + 1);
+                    i = e + 1;
+                    continue;
+                }
+                if (ch == '/' && i + 1 < n && body[i + 1] == '*')
+                {
+                    int e = SkipBlockComment(body, i);
+                    sb.Append(body, i, e - i + 1);
+                    i = e + 1;
+                    continue;
+                }
+                if (ch == '"' || (ch == '@' && i + 1 < n && body[i + 1] == '"'))
+                {
+                    int q = ch == '@' ? i + 1 : i;
+                    int e = SkipQuoted(body, q, ch == '@');
+                    sb.Append(body, i, e - i + 1);
+                    i = e + 1;
+                    continue;
+                }
+                if (ch == '\'')
+                {
+                    int e = SkipCharLiteral(body, i);
+                    sb.Append(body, i, e - i + 1);
+                    i = e + 1;
+                    continue;
+                }
+                if (IsIdentStart(ch))
+                {
+                    int j = i;
+                    while (j < n && IsIdentChar(body[j])) j++;
+                    string tok = body.Substring(i, j - i);
+                    if (tok == "AI" && j + 7 < n && body[j] == '.'
+                        && string.CompareOrdinal(body, j, ".Attack", 0, 7) == 0
+                        && body[j + 7] == '(')
+                    {
+                        int open = j + 7;
+                        int close = FindBalancedForward(body, open, '(', ')');
+                        if (close > 0)
+                        {
+                            string inner = body.Substring(open + 1, close - open - 1);
+                            if (CountTopLevelArgs(inner) == 2)
+                            {
+                                sb.Append("_AttackParity");
+                                i = j + 7;   // skip "AI.Attack" → "_AttackParity", keep "(...)" intact
+                                continue;
+                            }
+                        }
+                    }
+                    sb.Append(tok);
+                    i = j;
+                    continue;
+                }
+                sb.Append(ch);
+                i++;
+            }
+            return sb.ToString();
+        }
+
+        private static bool IsIdentStart(char c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        private static bool IsIdentChar(char c) => IsIdentStart(c) || (c >= '0' && c <= '9');
+
+        private static int SkipLineComment(string s, int i)
+        {
+            int nl = s.IndexOf('\n', i);
+            return nl < 0 ? s.Length - 1 : nl - 1;
+        }
+
+        private static int SkipBlockComment(string s, int i)
+        {
+            int end = s.IndexOf("*/", i + 2, StringComparison.Ordinal);
+            return end < 0 ? s.Length - 1 : end + 1;
+        }
+
+        private static int SkipQuoted(string s, int quoteIdx, bool verbatim)
+        {
+            for (int i = quoteIdx + 1; i < s.Length; i++)
+            {
+                if (verbatim)
+                {
+                    if (s[i] == '"')
+                    {
+                        if (i + 1 < s.Length && s[i + 1] == '"') { i++; continue; }
+                        return i;
+                    }
+                }
+                else
+                {
+                    if (s[i] == '\\') { i++; continue; }
+                    if (s[i] == '"') return i;
+                }
+            }
+            return s.Length - 1;
+        }
+
+        private static int SkipCharLiteral(string s, int quoteIdx)
+        {
+            for (int i = quoteIdx + 1; i < s.Length; i++)
+            {
+                if (s[i] == '\\') { i++; continue; }
+                if (s[i] == '\'') return i;
+            }
+            return s.Length - 1;
+        }
+
+        private static int FindBalancedForward(string s, int openIdx, char open, char close)
+        {
+            if (openIdx < 0 || openIdx >= s.Length) return -1;
+            int depth = 0;
+            int n = s.Length;
+            for (int i = openIdx; i < n; i++)
+            {
+                char ch = s[i];
+                if (ch == '/' && i + 1 < n && s[i + 1] == '/') { i = SkipLineComment(s, i); continue; }
+                if (ch == '/' && i + 1 < n && s[i + 1] == '*') { i = SkipBlockComment(s, i); continue; }
+                if (ch == '"' || (ch == '@' && i + 1 < n && s[i + 1] == '"'))
+                {
+                    int q = ch == '@' ? i + 1 : i;
+                    i = SkipQuoted(s, q, ch == '@');
+                    continue;
+                }
+                if (ch == '\'') { i = SkipCharLiteral(s, i); continue; }
+                if (ch == open) depth++;
+                else if (ch == close)
+                {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+            }
+            return -1;
+        }
+
+        /// <summary>괄호/중괄호/대괄호 깊이 0 의 쉼표로 나눈 인자 수(빈 문자열은 0). 문자열/주석 무시.</summary>
+        private static int CountTopLevelArgs(string inner)
+        {
+            if (string.IsNullOrWhiteSpace(inner)) return 0;
+            int depth = 0;
+            int commas = 0;
+            int n = inner.Length;
+            for (int i = 0; i < n; i++)
+            {
+                char ch = inner[i];
+                if (ch == '/' && i + 1 < n && inner[i + 1] == '/') { i = SkipLineComment(inner, i); continue; }
+                if (ch == '/' && i + 1 < n && inner[i + 1] == '*') { i = SkipBlockComment(inner, i); continue; }
+                if (ch == '"' || (ch == '@' && i + 1 < n && inner[i + 1] == '"'))
+                {
+                    int q = ch == '@' ? i + 1 : i;
+                    i = SkipQuoted(inner, q, ch == '@');
+                    continue;
+                }
+                if (ch == '\'') { i = SkipCharLiteral(inner, i); continue; }
+                if (ch == '(' || ch == '[' || ch == '{') depth++;
+                else if (ch == ')' || ch == ']' || ch == '}') depth--;
+                else if (ch == ',' && depth == 0) commas++;
+            }
+            return commas + 1;
         }
 
         /// <summary>long 리터럴 (int 범위면 접미사 없이 → options.Contains(1607328404) 모양 유지)</summary>
