@@ -758,7 +758,8 @@ namespace WindBotAIEditor.Services
 
             // ---- 존 지정 (소환 존 / 마함 열 회피) ----
             var zoneActions = actions.Where(a => a.Card > 0 && (a.SummonZone == "main" || a.SummonZone == "extra")).ToList();
-            if (!p.CompatBase && (zoneActions.Count > 0 || avoidColumnCard > 0 || placeRules.Count > 0 || p.LinkPlaceAware))   // N-5 / B-70: CompatBase 면 원본이 담당
+            bool hasTokenPlace = !string.IsNullOrWhiteSpace(p.TokenPlaceOrder) || p.TokenAvoidLinkedZones;
+            if (!p.CompatBase && (zoneActions.Count > 0 || avoidColumnCard > 0 || placeRules.Count > 0 || p.LinkPlaceAware || hasTokenPlace))   // N-5 / B-70 / R11 토큰 배치: CompatBase 면 원본이 담당
             {
                 sb.AppendLine();
                 if (avoidColumnCard > 0)
@@ -785,6 +786,35 @@ namespace WindBotAIEditor.Services
                 {
                     sb.AppendLine("            int ruleZone = SelectZoneByRule(cardId, player, location, available);");
                     sb.AppendLine("            if (ruleZone >= 0) return ruleZone;   // ② 선택 규칙(조건 포함)이 먼저");
+                }
+                // R11: 토큰 3129528(수면의 희생양) 외곽 배치 + 링크 존 회피 (TokenPlaceOrder / TokenAvoidLinkedZones 설정 시에만 방출)
+                if (hasTokenPlace)
+                {
+                    var tokenOrder = ParseTokenPlaceOrder(p.TokenPlaceOrder);
+                    sb.AppendLine("            if (player == 0 && location == CardLocation.MonsterZone && " + IdEqOr("cardId", 3129528) + ")");
+                    sb.AppendLine("            {");
+                    sb.AppendLine("                int tokenPool = available;");
+                    if (p.TokenAvoidLinkedZones)
+                    {
+                        sb.AppendLine("                int tokenLinked = 0;");
+                        sb.AppendLine("                if (Bot.MonsterZone != null)");
+                        sb.AppendLine("                    for (int i = 0; i < Bot.MonsterZone.Length; i++)");
+                        sb.AppendLine("                    {");
+                        sb.AppendLine("                        ClientCard tm = Bot.MonsterZone[i];");
+                        sb.AppendLine("                        if (tm != null && !tm.IsFacedown() && (tm.Type & 0x4000000) != 0) tokenLinked |= tm.GetLinkedZones();");
+                        sb.AppendLine("                    }");
+                        sb.AppendLine("                if (Enemy.MonsterZone != null)");
+                        sb.AppendLine("                    for (int i = 0; i < Enemy.MonsterZone.Length; i++)");
+                        sb.AppendLine("                    {");
+                        sb.AppendLine("                        ClientCard tm = Enemy.MonsterZone[i];");
+                        sb.AppendLine("                        if (tm != null && !tm.IsFacedown() && (tm.Type & 0x4000000) != 0) tokenLinked |= tm.GetLinkedZones();");
+                        sb.AppendLine("                    }");
+                        sb.AppendLine("                if ((available & ~tokenLinked) != 0) tokenPool = available & ~tokenLinked;   // R11: 링크 존 회피, 전부 막히면 원본 폴백");
+                    }
+                    sb.AppendLine("                int[] tokenOrder = new int[] { " + string.Join(", ", tokenOrder.Select(z => "Zones.z" + z).ToArray()) + " };");
+                    sb.AppendLine("                for (int i = 0; i < tokenOrder.Length; i++)");
+                    sb.AppendLine("                    if ((tokenPool & tokenOrder[i]) != 0) return tokenOrder[i];");
+                    sb.AppendLine("            }");
                 }
                 if (zoneActions.Count > 0)
                 {
@@ -1597,11 +1627,14 @@ namespace WindBotAIEditor.Services
                         parts.Add($"PickRouteNext_{ri}({ruleSrc}, 1).Count > 0");
                     }
 
+                    bool usePd = c.PreferDisabled && !c.SkipDisabled;
                     var call = c.Pick == "themeMatch"
                         ? themeCall
                         : (c.Pick == "chainCard" ? chainCall
                         : (c.Pick == "routeNext" ? routeCall
-                        : $"Pick({ruleSrc}, {pickMaxExpr}, {PolicyId(c.Pick)}, {c.Card})"));
+                        : (usePd
+                            ? $"PickPreferDisabled({ruleSrc}, {pickMaxExpr}, {PolicyId(c.Pick)}, {c.Card}, {(c.OnlyEnemy ? "true" : "false")})"
+                            : $"Pick({ruleSrc}, {pickMaxExpr}, {PolicyId(c.Pick)}, {c.Card})")));
                     var ruleNo = rulesForCb.IndexOf(c) + 1;
                     if (parts.Count == 0)
                     {
@@ -1767,7 +1800,7 @@ namespace WindBotAIEditor.Services
             // 존 선택: 소환 존/열 회피가 같은 메서드를 쓰므로, 그때는 헬퍼만 만들고 위에서 호출한다 (중복 정의 방지)
             if (!p.CompatBase && placeRules.Count > 0)
             {
-                bool mergedPlace = zoneActions.Count > 0 || avoidColumnCard > 0;
+                bool mergedPlace = zoneActions.Count > 0 || avoidColumnCard > 0 || hasTokenPlace;
                 if (!mergedPlace)
                 {
                     sb.AppendLine();
@@ -1905,6 +1938,8 @@ namespace WindBotAIEditor.Services
             bool needFaceDownFilter = choices.Any(c => IsListCallback(c.On) && c.SkipFaceDown);
             bool needFaceUpFilter = choices.Any(c => IsListCallback(c.On) && c.OnlyFaceUp);
             bool needEnemyOnlyFilter = choices.Any(c => IsListCallback(c.On) && c.OnlyEnemy);   // B-77 (2026-11-02)
+            // R11: preferDisabled — 목록형 콜백에서 무효(또는 onlyEnemy=정상) 우선 선택 헬퍼 방출 게이트
+            bool needPreferDisabled = choices.Any(c => IsListCallback(c.On) && c.PreferDisabled && !c.SkipDisabled);
             // 2026-10-30: 대상 기준 무효 판정 (chainLastDisabled / chainHasDisabled) — 쓰는 것만 배출
             bool needChainLastDisabled = allConds.Any(c => c.Kind == "chainLastDisabled");
             bool needChainHasDisabled = allConds.Any(c => c.Kind == "chainHasDisabled");
@@ -2293,6 +2328,58 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("            return picked;");
                 sb.AppendLine("        }");
                 sb.AppendLine();
+                if (needPreferDisabled)
+                {
+                    // R11: preferDisabled — 정책 키 우선, 동률(또는 policy 0/5)에서 무효(onlyEnemy=정상) 우선, 원본 인덱스로 결정적 안정 정렬
+                    string pdMatch = codeMatchGroups.Count > 0 ? "IsCodeAlias(cards[idx[i]], code)" : "cards[idx[i]].IsCode(code)";
+                    sb.AppendLine("        // R11 preferDisabled: 정책 키 우선 + 동률 무효(onlyEnemy=정상) 우선 + 원본 순서 안정 유지");
+                    sb.AppendLine("        private static IList<ClientCard> PickPreferDisabled(IList<ClientCard> cards, int max, int policy, int code, bool preferNormal)");
+                    sb.AppendLine("        {");
+                    sb.AppendLine("            List<ClientCard> res = new List<ClientCard>();");
+                    sb.AppendLine("            if (cards == null || cards.Count == 0 || max <= 0) return res;");
+                    sb.AppendLine("            List<int> idx = new List<int>();");
+                    sb.AppendLine("            for (int i = 0; i < cards.Count; i++) idx.Add(i);");
+                    sb.AppendLine("            if (policy >= 1 && policy <= 4)");
+                    sb.AppendLine("            {");
+                    sb.AppendLine("                idx.Sort(delegate(int a, int b)");
+                    sb.AppendLine("                {");
+                    sb.AppendLine("                    ClientCard ca = cards[a];");
+                    sb.AppendLine("                    ClientCard cb = cards[b];");
+                    sb.AppendLine("                    int cmp;");
+                    sb.AppendLine("                    if (policy == 1) cmp = cb.Attack.CompareTo(ca.Attack);");
+                    sb.AppendLine("                    else if (policy == 2) cmp = ca.Attack.CompareTo(cb.Attack);");
+                    sb.AppendLine("                    else if (policy == 3) cmp = cb.Defense.CompareTo(ca.Defense);");
+                    sb.AppendLine("                    else cmp = ca.Level.CompareTo(cb.Level);");
+                    sb.AppendLine("                    if (cmp != 0) return cmp;");
+                    sb.AppendLine("                    bool wa = preferNormal ? !ca.IsDisabled() : ca.IsDisabled();");
+                    sb.AppendLine("                    bool wb = preferNormal ? !cb.IsDisabled() : cb.IsDisabled();");
+                    sb.AppendLine("                    if (wa != wb) return wa ? -1 : 1;");
+                    sb.AppendLine("                    return a.CompareTo(b);");
+                    sb.AppendLine("                });");
+                    sb.AppendLine("            }");
+                    sb.AppendLine("            else");
+                    sb.AppendLine("            {");
+                    sb.AppendLine("                // policy 0(목록순)·5(codeMatch): 2-pass 안정 파티션(우선 그룹 먼저)");
+                    sb.AppendLine("                List<int> ordered = new List<int>();");
+                    sb.AppendLine("                for (int pass = 0; pass < 2; pass++)");
+                    sb.AppendLine("                    for (int i = 0; i < cards.Count; i++)");
+                    sb.AppendLine("                    {");
+                    sb.AppendLine("                        bool w = preferNormal ? !cards[i].IsDisabled() : cards[i].IsDisabled();");
+                    sb.AppendLine("                        if (pass == 0 ? w : !w) ordered.Add(i);");
+                    sb.AppendLine("                    }");
+                    sb.AppendLine("                idx = ordered;");
+                    sb.AppendLine("            }");
+                    sb.AppendLine("            if (code > 0)");
+                    sb.AppendLine("            {");
+                    sb.AppendLine("                for (int i = 0; i < idx.Count && res.Count < max; i++)");
+                    sb.AppendLine("                    if (" + pdMatch + ") res.Add(cards[idx[i]]);");
+                    sb.AppendLine("            }");
+                    sb.AppendLine("            for (int i = 0; i < idx.Count && res.Count < max; i++)");
+                    sb.AppendLine("                if (!res.Contains(cards[idx[i]])) res.Add(cards[idx[i]]);");
+                    sb.AppendLine("            return res;");
+                    sb.AppendLine("        }");
+                    sb.AppendLine();
+                }
             }
 
             // B-14: 테마 카드 우선 정책 헬퍼
@@ -2764,6 +2851,22 @@ namespace WindBotAIEditor.Services
                 || cb == "CardSorting";
         }
 
+        /// <summary>R11: TokenPlaceOrder 문자열(쉼표 구분 0..6) → 존 인덱스 목록. 비었거나 유효 항목이 없으면 기본 "0,4,1,3,2".</summary>
+        private static List<int> ParseTokenPlaceOrder(string order)
+        {
+            var result = new List<int>();
+            if (!string.IsNullOrWhiteSpace(order))
+            {
+                foreach (var raw in order.Split(','))
+                {
+                    int z;
+                    if (int.TryParse(raw.Trim(), out z) && z >= 0 && z <= 6 && !result.Contains(z)) result.Add(z);
+                }
+            }
+            if (result.Count == 0) result.AddRange(new[] { 0, 4, 1, 3, 2 });
+            return result;
+        }
+
         // ---- P1-9: 안정 RuleId / JSONL 로그용 문자열 헬퍼 ----
         private static string CsStr(string s)
         {
@@ -2812,7 +2915,8 @@ namespace WindBotAIEditor.Services
 
         private static string ChoiceSignature(ChoiceRule c) =>
             "choice|" + (c.On ?? "") + "|" + (c.Pick ?? "") + "|" + c.WhenCard + "|" + c.WhenHint + "|" + c.WhenMax
-            + "|" + c.OptionDesc + "|" + c.Priority + "|" + c.Card + "|" + c.RevealLimit + "|" + ConditionsSignature(c.Conditions);
+            + "|" + c.OptionDesc + "|" + c.Priority + "|" + c.Card + "|" + c.RevealLimit + "|" + ConditionsSignature(c.Conditions)
+            + (c.PreferDisabled && !c.SkipDisabled ? "|pd" : "");   // R11: 미설정 규칙의 RuleId 해시 100% 보존
 
         private static string ForbidSignature(ForbidRule f) =>
             "forbid|" + (f.Action ?? "") + "|" + f.Card + "|" + f.Priority + "|" + f.EffectDesc + "|" + (f.Note ?? "")

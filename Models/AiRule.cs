@@ -556,6 +556,18 @@ namespace WindBotAIEditor.Models
             set { if (Set(ref _skipDisabled, value)) Raise(nameof(FilterSummary)); }
         }
 
+        /// <summary>
+        /// R11: 목록형 선택에서 무효(IsDisabled) 카드를 **우선** 고른다(제거하지 않음). 기본 false.
+        /// onlyEnemy=true(상대 필드 대상)면 반대로 **정상** 개체를 우선한다(무효 우선 = preferNormal).
+        /// skipDisabled=true 와 함께 쓰면 이미 무효 카드가 제거되므로 코드젠은 이 옵션을 무시한다.
+        /// </summary>
+        private bool _preferDisabled;
+        public bool PreferDisabled
+        {
+            get => _preferDisabled;
+            set { if (Set(ref _preferDisabled, value)) Raise(nameof(FilterSummary)); }
+        }
+
         private bool _skipFaceDown;
         public bool SkipFaceDown
         {
@@ -597,6 +609,7 @@ namespace WindBotAIEditor.Models
                 if (mode == "on") parts.Add("내성");
                 else if (mode == "off") parts.Add("내성무시");
                 if (SkipDisabled) parts.Add("무효");
+                if (PreferDisabled && !SkipDisabled) parts.Add(OnlyEnemy ? "정상우선" : "무효우선");
                 if (SkipFaceDown) parts.Add("뒷면");
                 if (OnlyFaceUp) parts.Add("앞면");
                 if (SkipEffectUsed) parts.Add("사용됨");
@@ -1059,6 +1072,19 @@ namespace WindBotAIEditor.Models
         /// (`ClientCard.GetLinkedZones()` 사용 — 마커→존 계산은 WindBot 이 이미 해줌)
         /// </summary>
         public bool LinkPlaceAware { get; set; } = false;
+
+        /// <summary>
+        /// R11: 토큰 <c>3129528</c>(수면의 희생양)의 OnSelectPlace 존 우선순위. 쉼표 구분 0..6 (예: SG "4,0,3,1,2", DTW "0,4,1,3,2").
+        /// 빈 문자열(기본)이면 이 기능 OFF → 기존 생성 코드와 완전 동일.
+        /// </summary>
+        public string TokenPlaceOrder { get; set; } = "";
+
+        /// <summary>
+        /// R11: 토큰 3129528 배치 시 링크 몬스터의 <c>GetLinkedZones()</c> 존을 회피한다. 기본 false.
+        /// <see cref="TokenPlaceOrder"/> 가 비어 있고 이것만 true 면 기본 순서 "0,4,1,3,2" 를 쓴다.
+        /// 회피 가능한 존이 없으면(available &amp; ~linked == 0) available 원본으로 폴백한다.
+        /// </summary>
+        public bool TokenAvoidLinkedZones { get; set; } = false;
 
         /// <summary>
         /// B-31: 소환 시 **기본 표시형식** (`attack` | `defense`). 기본 **attack**(공격 표시).
