@@ -1487,7 +1487,17 @@ namespace WindBotAIEditor.Services
                     if (resistFilter)
                     {
                         ruleSrc = "rs" + (emitted + 1);
-                        sb.AppendLine("            IList<ClientCard> " + ruleSrc + " = FilterResistant(" + (xi > 0 ? "pool" + xi : srcList) + ");   // B-29: 내성 몹 제외");
+                        if (ctx.IsIceygo)
+                        {
+                            // R10: iceygo 한정 — 비대상 소재/릴리스 힌트 구분 + min 미만 후보 증발 복원을 위해 hint/min 전달
+                            string resistHintArg = string.IsNullOrEmpty(sig.HintExpr) ? "0" : sig.HintExpr;
+                            string resistMinArg = string.IsNullOrEmpty(sig.MinExpr) ? "1" : sig.MinExpr;
+                            sb.AppendLine("            IList<ClientCard> " + ruleSrc + " = FilterResistant(" + (xi > 0 ? "pool" + xi : srcList) + ", " + resistHintArg + ", " + resistMinArg + ");   // B-29: 내성 몹 제외 (R10 iceygo: 비대상 힌트 스킵 + 증발 복원)");
+                        }
+                        else
+                        {
+                            sb.AppendLine("            IList<ClientCard> " + ruleSrc + " = FilterResistant(" + (xi > 0 ? "pool" + xi : srcList) + ");   // B-29: 내성 몹 제외");
+                        }
                     }
 
                     // 2026-10-30: 효과 무효 카드 제외 — 후보가 min 미만이면 이 규칙을 건너뛴다 (P1-7: 목록형 콜백 공통)
@@ -2220,7 +2230,7 @@ namespace WindBotAIEditor.Services
                 "            }",
                 "            return false;"));
             if (needSetcode) EmitHasSetcodeHelper(sb);
-            if (needResistFilter) EmitResistFilterHelper(sb, debugLog);
+            if (needResistFilter) EmitResistFilterHelper(sb, debugLog, ctx.IsIceygo);
             if (needDisabledFilter) EmitDisabledFilterHelper(sb, debugLog);
             if (needFaceDownFilter || needFaceUpFilter || needEnemyOnlyFilter) EmitFaceFilterHelpers(sb, needFaceDownFilter, needFaceUpFilter, needEnemyOnlyFilter, debugLog);   // 2026-10-30 (B-77 상대만)
             if (needEffectUsed) EmitEffectUsedHelpers(sb, debugLog);   // 2026-11-01: 이번 턴 효과 사용 몬스터
@@ -3390,20 +3400,55 @@ namespace WindBotAIEditor.Services
         /// 몬스터: IsMonsterInvincible / IsShouldNotBeTarget / IsShouldNotBeMonsterTarget
         /// 마함: IsShouldNotBeSpellTrapTarget
         /// </summary>
-        private static void EmitResistFilterHelper(StringBuilder sb, bool debugLog)
+        private static void EmitResistFilterHelper(StringBuilder sb, bool debugLog, bool iceygo)
         {
             sb.AppendLine("        // B-29: 내성 몹(대상/효과 보호) 제외 — WindBot 내장 목록 사용");
-            sb.AppendLine("        private static IList<ClientCard> FilterResistant(IList<ClientCard> cards)");
+            if (!iceygo)
+            {
+                sb.AppendLine("        private static IList<ClientCard> FilterResistant(IList<ClientCard> cards)");
+                sb.AppendLine("        {");
+                sb.AppendLine("            IList<ClientCard> result = new List<ClientCard>();");
+                sb.AppendLine("            if (cards == null) return result;");
+                sb.AppendLine("            for (int i = 0; i < cards.Count; i++)");
+                sb.AppendLine("            {");
+                sb.AppendLine("                ClientCard c = cards[i];");
+                sb.AppendLine("                if (c == null) continue;");
+                sb.AppendLine("                if (c.Data != null && (c.Data.Type & 0x1) != 0)   // 몬스터");
+                sb.AppendLine("                {");
+                sb.AppendLine("                    if (c.IsMonsterInvincible() || c.IsShouldNotBeTarget() || c.IsShouldNotBeMonsterTarget()) continue;");
+                sb.AppendLine("                }");
+                sb.AppendLine("                else if (c.Data != null && (c.Data.Type & 0x6) != 0)   // 마법/함정");
+                sb.AppendLine("                {");
+                sb.AppendLine("                    if (c.IsShouldNotBeSpellTrapTarget()) continue;");
+                sb.AppendLine("                }");
+                sb.AppendLine("                result.Add(c);");
+                sb.AppendLine("            }");
+                if (debugLog) sb.AppendLine("            if (result.Count != (cards == null ? 0 : cards.Count)) LogLine(\"[AI-EDITOR] skipResistant before=\" + (cards == null ? 0 : cards.Count).ToString() + \" after=\" + result.Count.ToString());");
+                sb.AppendLine("            return result;");
+                sb.AppendLine("        }");
+                sb.AppendLine();
+                return;
+            }
+            // R10: iceygo 한정 — 비대상 선택(소재 4종·릴리스)에서 대상 내성 체크를 스킵하고, 필터 후 min 미만이면 원본 후보로 복원
+            sb.AppendLine("        // R10: iceygo 한정 — 비대상 선택(소재 511/512/513/533·릴리스 500) 대상 내성 스킵 + 후보 증발(min 미만) 안전 복원");
+            sb.AppendLine("        private static IList<ClientCard> FilterResistant(IList<ClientCard> cards, int hint, int min)");
             sb.AppendLine("        {");
             sb.AppendLine("            IList<ClientCard> result = new List<ClientCard>();");
             sb.AppendLine("            if (cards == null) return result;");
+            sb.AppendLine("            if (hint == HintMsg.FusionMaterial || hint == HintMsg.SynchroMaterial || hint == HintMsg.XyzMaterial || hint == HintMsg.LinkMaterial)");
+            sb.AppendLine("                return new List<ClientCard>(cards);   // 소재 선택은 비대상 — OCG 코어가 불법 소재를 이미 제외하고 후보를 넘긴다");
+            sb.AppendLine("            bool isRelease = hint == HintMsg.Release;");
             sb.AppendLine("            for (int i = 0; i < cards.Count; i++)");
             sb.AppendLine("            {");
             sb.AppendLine("                ClientCard c = cards[i];");
             sb.AppendLine("                if (c == null) continue;");
             sb.AppendLine("                if (c.Data != null && (c.Data.Type & 0x1) != 0)   // 몬스터");
             sb.AppendLine("                {");
-            sb.AppendLine("                    if (c.IsMonsterInvincible() || c.IsShouldNotBeTarget() || c.IsShouldNotBeMonsterTarget()) continue;");
+            sb.AppendLine("                    if (isRelease)");
+            sb.AppendLine("                    {");
+            sb.AppendLine("                        if (c.IsMonsterInvincible()) continue;   // 릴리스(비대상): 전투 무적만 유지");
+            sb.AppendLine("                    }");
+            sb.AppendLine("                    else if (c.IsMonsterInvincible() || c.IsShouldNotBeTarget() || c.IsShouldNotBeMonsterTarget()) continue;");
             sb.AppendLine("                }");
             sb.AppendLine("                else if (c.Data != null && (c.Data.Type & 0x6) != 0)   // 마법/함정");
             sb.AppendLine("                {");
@@ -3412,6 +3457,11 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("                result.Add(c);");
             sb.AppendLine("            }");
             if (debugLog) sb.AppendLine("            if (result.Count != (cards == null ? 0 : cards.Count)) LogLine(\"[AI-EDITOR] skipResistant before=\" + (cards == null ? 0 : cards.Count).ToString() + \" after=\" + result.Count.ToString());");
+            sb.AppendLine("            if (result.Count < min)   // R10: 후보 증발(min 미만) 안전 복원 — 빈 목록 대신 원본 반환");
+            sb.AppendLine("            {");
+            if (debugLog) sb.AppendLine("                LogLine(\"[AI-EDITOR] resist restore before=\" + cards.Count.ToString() + \" after=\" + result.Count.ToString() + \" min=\" + min.ToString());");
+            sb.AppendLine("                return new List<ClientCard>(cards);");
+            sb.AppendLine("            }");
             sb.AppendLine("            return result;");
             sb.AppendLine("        }");
             sb.AppendLine();
