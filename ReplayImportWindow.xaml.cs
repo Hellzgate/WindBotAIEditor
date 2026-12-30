@@ -34,7 +34,9 @@ namespace WindBotAIEditor
             TxtFile.Text = replay.FilePath;
             TxtReplayInfo.Text = "패킷 " + replay.PacketCount + "개 · 턴 " + replay.TurnCount + "개 · " +
                                  "플레이어 " + replay.PlayerSummary +
-                                 (replay.TrailingBytes > 0 ? " · 잔여 " + replay.TrailingBytes + "B(손상 의심)" : "");
+                                 (replay.CorruptPacket
+                                     ? " · 패킷 손상: " + replay.CorruptMessage
+                                     : (replay.TrailingBytes > 0 ? " · 잔여 " + replay.TrailingBytes + "B(손상 의심)" : ""));
 
             var guess = ReplayRouteExtractor.GuessMySide(replay);
             RbSide0.Content = "플레이어 0 — " + replay.NameOf(0);
@@ -61,18 +63,29 @@ namespace WindBotAIEditor
             var result = ReplayRouteExtractor.Extract(_replay, SelectedSide);
             _extraction = result;
             GridActions.ItemsSource = result.Actions;
-            TxtSummary.Text = result.Summary +
+
+            // P0-1: 트랙은 실제 선공/후공 기준 — 어느 트랙에 담겼는지 요약에서 바로 보이게 한다.
+            var order = result.MyTurnCount == 0 ? "" : (result.IWasFirstPlayer ? "내가 선공 — " : "내가 후공 — ");
+            TxtSummary.Text = order + result.Summary +
                               (result.MyTurnCount == 0 ? "  (내 턴이 없습니다)" : "");
 
             var warn = "";
             if (result.MyTurnCount == 0)
                 warn = "이 플레이어의 턴이 리플레이에 없습니다 — 다른 쪽을 선택해 보세요.";
-            else if (result.IgnoredTurnCount > 0)
-                warn = "내 " + (result.MyTurnCount) + "번째 턴이 있어 " + result.IgnoredTurnCount +
-                       "개 턴은 기록하지 않았습니다 (루트는 1·2번째 턴만).";
-            else if (result.IWasFirstPlayer && result.SecondCount > 0)
-                warn = "내가 선공인 리플레이입니다 — 후공 전개 루트는 후공일 때만 실행되므로, " +
-                       "후공으로 들어간 " + result.SecondCount + "단계는 실제 듀얼에서 실행되지 않습니다.";
+            else if (!result.IWasFirstPlayer)
+                warn = "내가 후공(첫 턴 = " + result.MyFirstTurnNumber + "턴)인 리플레이입니다 — 내 행동 " +
+                       result.SecondCount + "단계는 모두 [후공 전개] 트랙으로 분류됩니다(선공 트랙 없음). " +
+                       "적용할 때는 ⑤ 탭에서 [후공 전개] 트랙을 선택하세요.";
+            else
+                warn = "내가 선공(첫 턴 = 1턴)인 리플레이입니다 — 내 행동 " +
+                       result.FirstCount + "단계는 모두 [선공 전개] 트랙으로 분류됩니다(후공 트랙 없음). " +
+                       "적용할 때는 ⑤ 탭에서 [선공 전개] 트랙을 선택하세요.";
+
+            if (result.IgnoredTurnCount > 0)
+            {
+                var extra = "내 3번째 이후 턴 " + result.IgnoredTurnCount + "개는 기록하지 않았습니다 (루트는 1·2번째 턴만).";
+                warn = warn.Length == 0 ? extra : warn + " " + extra;
+            }
             TxtWarn.Text = warn;
             TxtWarn.Visibility = warn.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }

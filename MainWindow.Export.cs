@@ -27,8 +27,10 @@ namespace WindBotAIEditor
                 return;
             }
 
-            // 기본 저장 폴더: 내 문서\WindBotBots (없으면 만든다)
-            var exportDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WindBotBots");
+            // P2-6: 기본 저장 폴더 — D:\WindBotBots 우선(D: 없으면 기존 내 문서\WindBotBots)
+            var exportDir = System.IO.Directory.Exists("D:\\")
+                ? Path.Combine("D:\\", "WindBotBots")
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WindBotBots");
             try { Directory.CreateDirectory(exportDir); } catch { }
 
             var sfd = new SaveFileDialog
@@ -38,7 +40,7 @@ namespace WindBotAIEditor
                 Filter = "ZIP 파일|*.zip",
                 InitialDirectory = Directory.Exists(exportDir)
                     ? exportDir
-                    : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                    : (Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)),
             };
             if (sfd.ShowDialog() != true) return;
 

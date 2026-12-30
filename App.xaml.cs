@@ -15,317 +15,330 @@ public partial class App : Application
 
     /// <summary>현재 열린 EDOPro 폴더 (script/ 경로 등)</summary>
     public static string EdoproRoot { get; set; } = "";
+    /// <summary>
+    /// 명령줄 진입점 (P2-6) — 인자가 하나라도 있으면 GUI 창을 띄우지 않고 CLI 로만 처리한다.
+    /// 알 수 없는 --플래그/인자는 stderr 안내 + exit 2.
+    /// </summary>
     protected override void OnStartup(StartupEventArgs e)
     {
-        // 헤드리스 빌드: WindBotAIEditor.exe --build <profile.json> [<windbotFolder>]
-        if (e.Args.Length >= 2 && e.Args[0] == "--build")
+        var a = e.Args;
+        if (a.Length > 0)
         {
-            int code = RunHeadlessBuild(e.Args);
-            Shutdown(code);
-            return;
-        }
+            int code;
+            switch (a[0])
+            {
+                case "--help":
+                case "-h":
+                case "/?":
+                case "/help":
+                    PrintHelp();
+                    Shutdown(0);
+                    return;
+                case "--version":
+                case "-v":
+                    PrintVersion();
+                    Shutdown(0);
+                    return;
 
-        // 소스만 생성: WindBotAIEditor.exe --gen <profile.json> <out.cs>
-        if (e.Args.Length >= 3 && e.Args[0] == "--gen")
-        {
-            int code = RunGenSource(e.Args);
-            Shutdown(code);
-            return;
-        }
+                // 헤드리스 빌드: --build <profile.json> [<windbotFolder>] [--cdb-root <폴더|cdb>] [--skip-preverify] [--allow-android-unsafe]
+                case "--build":
+                    code = RunHeadlessBuild(a);
+                    Shutdown(code);
+                    return;
 
-        // 배포용 ZIP: WindBotAIEditor.exe --export <봇이름> <out.zip> [<windbotFolder>]
-        if (e.Args.Length >= 3 && e.Args[0] == "--export")
-        {
-            int code = RunExport(e.Args);
-            Shutdown(code);
-            return;
-        }
+                // 소스만 생성: --gen <profile.json> <out.cs> [<windbotFolder>]
+                case "--gen":
+                    code = RunGenSource(a);
+                    Shutdown(code);
+                    return;
 
-        // 2026-11-01: 카드 효과번호 목록: --effectdesc <카드ID> [EDOPro폴더]
-        if (e.Args.Length >= 2 && e.Args[0] == "--effectdesc")
-        {
-            int code = RunEffectDesc(e.Args);
-            Shutdown(code);
-            return;
-        }
+                // 배포용 ZIP: --export <봇이름> <out.zip> [<windbotFolder>]
+                case "--export":
+                    code = RunExport(a);
+                    Shutdown(code);
+                    return;
 
-        // 2026-11-02: C#5 검증만: --check <rules.json> [EDOPro폴더]
-        if (e.Args.Length >= 2 && e.Args[0] == "--check")
-        {
-            int code = RunCheck(e.Args);
-            Shutdown(code);
-            return;
-        }
+                // 카드 효과번호 목록: --effectdesc <카드ID> [EDOPro폴더]
+                case "--effectdesc":
+                    code = RunEffectDesc(a);
+                    Shutdown(code);
+                    return;
 
-        // 2026-11-02: 실행기(.cs) → 우리 규칙 JSON 스캐폴드: --scaffold <executor.cs> [out.json] [_CardId소스]
-        if (e.Args.Length >= 2 && e.Args[0] == "--scaffold")
-        {
-            int code = RunScaffold(e.Args);
-            Shutdown(code);
-            return;
-        }
+                // C#5 검증만: --check <rules.json> [EDOPro폴더] [--cdb-root <폴더|cdb>] [--allow-android-unsafe]
+                case "--check":
+                    code = RunCheck(a);
+                    Shutdown(code);
+                    return;
 
-        // 카드 DB 확인: WindBotAIEditor.exe --dbinfo <cards.cdb>
-        if (e.Args.Length >= 2 && e.Args[0] == "--dbinfo")
-        {
-            int code = RunDbInfo(e.Args[1]);
-            Shutdown(code);
-            return;
-        }
+                // P1-12: 덱 정적 분석: --analyze-deck <ydk> [<edoproDir>] [--out <json>] [--cdb-root <폴더|cdb>]
+                case "--analyze-deck":
+                    code = RunAnalyzeDeck(a);
+                    Shutdown(code);
+                    return;
 
-        // 후보 탐색 확인: WindBotAIEditor.exe --dbscan <windbotFolder>
-        if (e.Args.Length >= 2 && e.Args[0] == "--dbscan")
-        {
-            int code = RunDbScan(e.Args[1]);
-            Shutdown(code);
-            return;
-        }
+                // P1-12: 규칙 논리 검증: --validate <rules.json> [--json] [--strict]
+                case "--validate":
+                    code = RunValidate(a);
+                    Shutdown(code);
+                    return;
 
-        // 덱 저장/재읽기 왕복 검사: WindBotAIEditor.exe --decktest <windbotFolder>
-        if (e.Args.Length >= 2 && e.Args[0] == "--decktest")
-        {
-            int code = RunDeckTest(e.Args[1]);
-            Shutdown(code);
-            return;
-        }
+                // P1-11: NAS 배포(기본 dry-run): --deploy-nas <rules.json> [--dry-run] [--apply] [--windbot <폴더>] [--key <ssh키>]
+                case "--deploy-nas":
+                    code = RunDeployNas(a);
+                    Shutdown(code);
+                    return;
 
-        // 리플레이 파싱/추출 확인: WindBotAIEditor.exe --replay <파일.yrpX> [내쪽 0|1] [EDOPro폴더]
-        if (e.Args.Length >= 2 && e.Args[0] == "--replay")
-        {
-            int code = RunReplay(e.Args);
-            Shutdown(code);
-            return;
-        }
+                // 실행기(.cs) → 우리 규칙 JSON 스캐폴드: --scaffold <executor.cs> [out.json] [_CardId소스]
+                case "--scaffold":
+                    code = RunScaffold(a);
+                    Shutdown(code);
+                    return;
 
-        // 루트 JSON 왕복 검사: WindBotAIEditor.exe --routetest <rules.json> [<out.json>]
-        if (e.Args.Length >= 2 && e.Args[0] == "--routetest")
-        {
-            int code = RunRouteTest(e.Args);
-            Shutdown(code);
-            return;
-        }
+                // 카드 DB 확인: --dbinfo <cards.cdb>
+                case "--dbinfo":
+                    code = a.Length >= 2 ? RunDbInfo(a[1]) : UsageError("--dbinfo <cards.cdb>");
+                    Shutdown(code);
+                    return;
 
-        // 화면을 띄우지 않고 XAML/⑤ 탭 자기검사: WindBotAIEditor.exe --uicheck [<rules.json>]
-        if (e.Args.Length >= 1 && e.Args[0] == "--uicheck")
-        {
-            int code = RunUiCheck(e.Args);
-            Shutdown(code);
-            return;
-        }
+                // 후보 탐색 확인: --dbscan <windbotFolder>
+                case "--dbscan":
+                    code = a.Length >= 2 ? RunDbScan(a[1]) : UsageError("--dbscan <windbotFolder>");
+                    Shutdown(code);
+                    return;
 
-        // 창을 띄우지 않고 화면을 PNG 로 저장(디자인 확인용): --shot <폴더|파일.png> [--size 1560x1000] [--profile x.json]
-        if (e.Args.Length >= 2 && e.Args[0] == "--shot")
-        {
-            int code = RunShot(e.Args);
-            Shutdown(code);
-            return;
-        }
+                // 덱 저장/재읽기 왕복 검사: --decktest (라이브 Decks 미오염 · D:\rea-out\_probe\decktest 임시 폴더)
+                case "--decktest":
+                    code = RunDeckTest(a);
+                    Shutdown(code);
+                    return;
 
-        // 프리릴리즈(pre) → 정규 카드 ID 검사: WindBotAIEditor.exe --prerelease <EDOPro폴더|rules.json|*.ydk> [--convert] [--edopro <폴더>] [--limit N]
-        if (e.Args.Length >= 2 && e.Args[0] == "--prerelease")
-        {
-            int code = RunPreRelease(e.Args);
-            Shutdown(code);
-            return;
+                // 리플레이 파싱/추출 확인: --replay <파일.yrpX> [내쪽 0|1] [EDOPro폴더]
+                case "--replay":
+                    code = RunReplay(a);
+                    Shutdown(code);
+                    return;
+
+                // 루트 JSON 왕복 검사: --routetest <rules.json> [<out.json>] (기본 출력 D: 우선)
+                case "--routetest":
+                    code = RunRouteTest(a);
+                    Shutdown(code);
+                    return;
+
+                // 화면을 띄우지 않고 XAML/⑤ 탭 자기검사: --uicheck [<rules.json>] [--only <필터>]
+                case "--uicheck":
+                    code = RunUiCheck(a);
+                    Shutdown(code);
+                    return;
+
+                // 창을 띄우지 않고 화면을 PNG 로 저장(디자인 확인용): --shot <폴더|파일.png> [--size 1560x1000] [--profile x.json]
+                case "--shot":
+                    code = a.Length >= 2 ? RunShot(a) : UsageError("--shot <폴더|파일.png> [--size 1560x1000] [--profile x.json]");
+                    Shutdown(code);
+                    return;
+
+                // 프리릴리즈(pre) → 정규 카드 ID 검사: --prerelease <EDOPro폴더|rules.json|*.ydk> [--convert] [--edopro <폴더>] [--limit N]
+                case "--prerelease":
+                    code = RunPreRelease(a);
+                    Shutdown(code);
+                    return;
+
+                default:
+                    Console.Error.WriteLine("알 수 없는 옵션/인자: " + a[0]);
+                    Console.Error.WriteLine("사용법: WindBotAIEditor.exe --help");
+                    Shutdown(2);
+                    return;
+            }
         }
         base.OnStartup(e);
     }
 
+    /// <summary>CLI 사용법 오류 — stderr 안내 + exit 2.</summary>
+    private static int UsageError(string usage)
+    {
+        Console.Error.WriteLine("사용법 오류. 예: WindBotAIEditor.exe " + usage);
+        Console.Error.WriteLine("전체 도움말: WindBotAIEditor.exe --help");
+        return 2;
+    }
+
+    /// <summary>앱 버전 (csproj &lt;Version&gt;) — InformationalVersion 우선.</summary>
+    private static string AppVersion()
+    {
+        try
+        {
+            var asm = typeof(App).Assembly;
+            var info = asm.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault();
+            if (info != null && !string.IsNullOrWhiteSpace(info.InformationalVersion))
+                return info.InformationalVersion.Split('+')[0].Trim();
+            var v = asm.GetName().Version;
+            return v == null ? "0.0.0" : v.Major + "." + v.Minor + "." + v.Build;
+        }
+        catch { return "0.0.0"; }
+    }
+
+    private static void PrintVersion()
+    {
+        var version = AppVersion();
+        var schema = new AiProfile().SchemaVersion;
+        Console.WriteLine("WindBotAIEditor " + version + " (rules schema v" + schema + ")");
+        Console.WriteLine("version=" + version + " schema=" + schema + " schemaVersion=" + schema);
+    }
+
+    private static void PrintHelp()
+    {
+        var version = AppVersion();
+        var schema = new AiProfile().SchemaVersion;
+        Console.WriteLine("WindBotAIEditor " + version + " — WindBot AI 규칙 편집·코드 생성·빌드 CLI (schema v" + schema + ")");
+        Console.WriteLine();
+        Console.WriteLine("사용법: WindBotAIEditor.exe <명령> [옵션]   (인자 없이 실행하면 GUI 창)");
+        Console.WriteLine();
+        Console.WriteLine("[파이프라인 · 검증]");
+        Console.WriteLine("  --analyze-deck <ydk> [<edoproDir>] [--out <json>] [--cdb-root <폴더|cdb>]");
+        Console.WriteLine("      .ydk 정적 분석: cdb 메타(이름·타입·레벨·ATK/DEF·Setcode·str1~16·별칭) +");
+        Console.WriteLine("      c<ID>.lua 사실(optionDesc 후보, HINTMSG/SelectUnselectGroup, 파괴내성, 무제물소환, SetCountLimit, EVENT_TO_GRAVE)");
+        Console.WriteLine("  --validate <rules.json> [--json] [--strict]");
+        Console.WriteLine("      rules.json 논리 검증 (whenMax>1 SelectUnselect, 규칙 가림, themeCode=0, optionDesc 누락/중복, 빈 규칙/스키마)");
+        Console.WriteLine("  --check <rules.json> [<EDOPro폴더>] [--cdb-root <폴더|cdb>] [--allow-android-unsafe]");
+        Console.WriteLine("      생성 코드를 csc(C#5)로 컴파일 검증 + Android 금지 API 스캔 (파일 쓰기 없음)");
+        Console.WriteLine("  --build <profile.json> [<windbotFolder>] [--cdb-root <폴더|cdb>] [--skip-preverify] [--allow-android-unsafe]");
+        Console.WriteLine("      생성 + 사전검증(C#5/Android) + Executors/<엔진>.dll 빌드 + 빌드 스탬프");
+        Console.WriteLine("  --gen <profile.json> <out.cs> [<windbotFolder>]");
+        Console.WriteLine("      C# 소스만 생성 (컴파일 없음)");
+        Console.WriteLine("  --deploy-nas <rules.json> [--dry-run] [--apply] [--windbot <폴더>] [--key <ssh키>]");
+        Console.WriteLine("      로컬 DLL/덱 SHA-256·MD5 계산 + NAS 백업/scp -O 업로드/해시 비교");
+        Console.WriteLine("      (기본은 dry-run — 실제 업로드는 --apply 명시. 실행 중 프로세스 종료 안 함)");
+        Console.WriteLine();
+        Console.WriteLine("[진단 · 도구]");
+        Console.WriteLine("  --uicheck [<rules.json>] [--only <필터>]    HeadlessMode 로 XAML/규칙 UI 자기검사 (예: --only B-21)");
+        Console.WriteLine("  --replay <파일.yrpX> [내쪽 0|1] [EDOPro폴더] 리플레이 파싱 + ⑤ 루트 추출");
+        Console.WriteLine("  --routetest <rules.json> [<out.json>]       루트 JSON 왕복 검사 (기본 출력 D:\\rea-out\\_probe)");
+        Console.WriteLine("  --prerelease <EDOPro폴더|rules.json|*.ydk> [--convert] [--edopro <폴더>] [--deck <ydk>] [--limit N]");
+        Console.WriteLine("  --effectdesc <카드ID> [EDOPro폴더]          카드 효과번호/설명 문자열(strN)");
+        Console.WriteLine("  --scaffold <executor.cs> [out.json] [전역CardId소스]  실행기 .cs → rules.json 스캐폴드");
+        Console.WriteLine("  --dbinfo <cards.cdb> | --dbscan <windbotFolder>");
+        Console.WriteLine("  --decktest                                  덱 저장/재읽기 왕복 검사 (임시 폴더 · 라이브 Decks 미오염)");
+        Console.WriteLine("  --export <봇이름> <out.zip> [<windbotFolder>]  배포용 봇 ZIP");
+        Console.WriteLine("  --shot <폴더|파일.png> [--size 1560x1000] [--profile x.json]  화면 PNG 저장");
+        Console.WriteLine();
+        Console.WriteLine("[공통]");
+        Console.WriteLine("  --help, -h       이 도움말");
+        Console.WriteLine("  --version, -v    앱 버전/스키마 버전");
+        Console.WriteLine();
+        Console.WriteLine("종료 코드: 0 성공 · 1 검증 실패 · 2 사용법/인자 오류 · 3 컴파일/생성 실패 · 4 Android 금지 API · 5 JSON 형식 오류(ProfileJsonGuard)");
+    }
+
     /// <summary>
-    /// 창을 표시하지 않고 MainWindow 를 생성/레이아웃해 XAML 파싱·리소스·탭 분리(덱/⚙ AI 설정)·⑤ 탭 편집 동작을 검사한다.
-    /// (사용자 화면을 건드리지 않는 검증용 CLI)
-    /// 사용: --uicheck [&lt;rules.json&gt;]  (JSON 은 읽기 전용 — 화면 상태로만 반영)
+    /// 창을 표시하지 않고 MainWindow 를 생성/레이아웃해 XAML 파싱·리소스·탭 분리·⑤ 탭 편집 동작을 검사한다.
+    /// (사용자 화면을 건드리지 않는 검증용 CLI · P1-10 HeadlessMode)
+    /// 사용: --uicheck [&lt;rules.json&gt;] [--only &lt;필터&gt;]
+    ///   --only 는 체크 이름/ID 부분 문자열(대소문자 무시) — 예: --only B-21, --only layout, --only b65
     /// </summary>
     private static int RunUiCheck(string[] args)
     {
         try
         {
-            var w = new MainWindow();
-            var profilePath = args.Length >= 2 ? Path.GetFullPath(args[1]) : null;
-            var loaded = profilePath != null && w.LoadProfileFile(profilePath);
-            if (profilePath != null && !loaded)
-                Console.WriteLine("profile=" + profilePath + " LOAD_FAILED");
-            if (w.Content is FrameworkElement root)
+            string? profilePath = null;
+            string? only = null;
+            for (var i = 1; i < args.Length; i++)
+            {
+                var a = args[i];
+                if (string.Equals(a, "--only", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("--only 뒤에 필터가 필요합니다"); return 2; }
+                    only = args[++i];
+                    continue;
+                }
+                if (a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --uicheck 옵션: " + a);
+                    return 2;
+                }
+                profilePath ??= a;
+            }
+
+            var w = CreateMainWindow(headless: true);
+            var loaded = false;
+            if (profilePath != null)
+            {
+                profilePath = Path.GetFullPath(profilePath);
+                loaded = w.LoadProfileFile(profilePath);
+                if (!loaded) Console.WriteLine("profile=" + profilePath + " LOAD_FAILED");
+            }
+
+            // (체크 이름, 실행) — 이름에 별칭(B-xx · bxx · 키워드)을 넣어 --only 로 고를 수 있다.
+            var checks = new (string Name, Func<MainWindow, List<string>> Run)[]
+            {
+                ("layout verifyLayout B-7", mw => mw.VerifyLayoutUi()),
+                ("route B-5 verifyRoute", mw => mw.VerifyRouteUi()),
+                ("freePlaySet B-15", mw => mw.VerifyFreePlaySetUi()),
+                ("protectExtra B-16", mw => mw.VerifyProtectExtraUi()),
+                ("chainPick B-17", mw => mw.VerifyChainPickUi()),
+                ("tributeFodder B-18", mw => mw.VerifyTributeFodderUi()),
+                ("b20 B-20", mw => mw.VerifyB20Ui()),
+                ("b21 B-21", mw => mw.VerifyB21Ui()),
+                ("resistant", mw => mw.VerifyResistantUi()),
+                ("executorTypeLabel", mw => mw.VerifyExecutorTypeLabelUi()),
+                ("effectPicker B-51", mw => mw.VerifyEffectPickerUi()),
+                ("optionPicker B-52", mw => mw.VerifyOptionPickerUi()),
+                ("effectUsed B-53", mw => mw.VerifyEffectUsedUi()),
+                ("destructImmune B-54", mw => mw.VerifyDestructImmuneUi()),
+                ("destructCand B-55", mw => mw.VerifyDestructCandUi()),
+                ("duelLogPaths B-56", mw => mw.VerifyDuelLogPathsUi()),
+                ("effectImmune B-57", mw => mw.VerifyEffectImmuneUi()),
+                ("negateImmune B-58", mw => mw.VerifyNegateImmuneUi()),
+                ("destroyCard B-59", mw => mw.VerifyDestroyCardUi()),
+                ("routeDelete B-72", mw => mw.VerifyRouteDeleteUi()),
+                ("routeAuthoritative B-73", mw => mw.VerifyRouteAuthoritativeUi()),
+                ("generatedCode", mw => mw.VerifyGeneratedCodeUi()),
+                ("routeSearch", mw => mw.VerifyRouteSearchUi()),
+                ("routeStepPopup", mw => mw.VerifyRouteStepPopupUi()),
+                ("condPreview", mw => mw.VerifyCondPreviewUi()),
+                ("routeWindow", mw => mw.VerifyRouteWindowUi()),
+                ("routeProbe", mw => mw.VerifyRouteProbeUi()),
+                ("routeExact", mw => mw.VerifyRouteExactUi()),
+                ("importJson B-61", mw => mw.VerifyImportJsonUi()),
+                ("mergeProfile B-62", mw => mw.VerifyMergeProfileUi()),
+                ("csharp5Verifier B-63", mw => mw.VerifyCSharp5VerifierUi()),
+                ("hitLog B-65 b65", mw => mw.VerifyHitLogUi()),
+                ("settingsSearch B-66", mw => mw.VerifySettingsSearchUi()),
+                ("settingBadges B-67", mw => mw.VerifySettingBadgesUi()),
+                ("profileJsonGuard B-68", mw => mw.VerifyProfileJsonGuardUi()),
+                ("b24 B-24 prerelease", mw => mw.VerifyB24Ui())
+            };
+
+            var selected = string.IsNullOrWhiteSpace(only)
+                ? checks.ToList()
+                : checks.Where(c => c.Name.IndexOf(only!, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            if (selected.Count == 0)
+            {
+                Console.Error.WriteLine("--only '" + only + "' 와 일치하는 체크가 없습니다. 사용 가능: " +
+                                        string.Join(", ", checks.Select(c => c.Name.Split(' ')[0]).ToArray()));
+                return 2;
+            }
+
+            var needLayout = selected.Any(c => c.Name.StartsWith("layout", StringComparison.OrdinalIgnoreCase));
+            if (needLayout && w.Content is FrameworkElement root)
             {
                 root.Measure(new Size(1560, 1000));
                 root.Arrange(new Rect(0, 0, 1560, 1000));
                 root.UpdateLayout();
             }
 
-            // B-7: 덱 / ⚙ AI 설정 탭 분리 + 가시성 + 최소 크기 레이아웃
-            var problems = w.VerifyLayoutUi();
-            foreach (var p in problems) Console.Error.WriteLine("UICHECK PROBLEM " + p);
+            var problems = new List<string>();
+            foreach (var chk in selected)
+            {
+                var total = problems.Count;
+                List<string> found;
+                try { found = chk.Run(w) ?? new List<string>(); }
+                catch (Exception ex) { found = new List<string> { "[" + chk.Name.Split(' ')[0] + "] 예외: " + ex.GetType().Name + ": " + ex.Message }; }
+                problems.AddRange(found);
+                for (var i = total; i < problems.Count; i++)
+                    Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
+            }
 
-            // ⑤ 전개 루트 동작 (XAML 템플릿/코드젠 포함)
-            var total = problems.Count;
-            problems.AddRange(w.VerifyRouteUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // B-15: 자유 플레이 마법/함정 세트
-            total = problems.Count;
-            problems.AddRange(w.VerifyFreePlaySetUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // B-16: 자유 플레이 엑스트라 덱 몬스터 릴리스 금지
-            total = problems.Count;
-            problems.AddRange(w.VerifyProtectExtraUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // B-17: 선택 정책 "발동 중인 카드(체인)"
-            total = problems.Count;
-            problems.AddRange(w.VerifyChainPickUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // B-18: 자유 플레이 제물 여력 가드
-            total = problems.Count;
-            problems.AddRange(w.VerifyTributeFodderUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // B-20: 조건 2종 (엑몹존 특정 카드 / 필드 레벨 N 몬스터 M장)
-            total = problems.Count;
-            problems.AddRange(w.VerifyB20Ui());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // B-21: 복합 조건 (테마·종족 엑시즈) + SelectOption 디버그 로그
-            total = problems.Count;
-            problems.AddRange(w.VerifyB21Ui());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-
-            // 2026-11-01: 내성 몹 제외 — 전역 옵션 + 규칙별 3상태
-            total = problems.Count;
-            problems.AddRange(w.VerifyResistantUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-            // B-24: 프리릴리즈 → 정규 카드 ID 변환 (배지 · 리플렉션 화이트리스트 · 덱)
-
-            // 2026-11-01: 행동 종류 콤보 한글 라벨 (저장값은 영문 유지)
-            total = problems.Count;
-            problems.AddRange(w.VerifyExecutorTypeLabelUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-01 (B-51): 효과번호 콤보 = 편집형 아님(눌러도 목록이 열리도록)
-            total = problems.Count;
-            problems.AddRange(w.VerifyEffectPickerUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-01 (B-52): 선택 규칙 옵션/옵션desc 콤보
-            total = problems.Count;
-            problems.AddRange(w.VerifyOptionPickerUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-01 (B-53): "이번 턴 효과를 사용한 몬스터" 추적(② 필터 / ③ 조건)
-            total = problems.Count;
-            problems.AddRange(w.VerifyEffectUsedUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-01 (B-54): 파괴 선택에서 파괴 내성 카드 제외 (전역 옵션)
-            total = problems.Count;
-            problems.AddRange(w.VerifyDestructImmuneUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-01 (B-55): 파괴 실패 후보 수집(duel-log destruct-fail)
-            total = problems.Count;
-            problems.AddRange(w.VerifyDestructCandUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-01 (B-56): duel-log 2곳 읽기(WindBot 폴더 / %LOCALAPPDATA%)
-            total = problems.Count;
-            problems.AddRange(w.VerifyDuelLogPathsUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-57): 효과 면역 카드 대상 제외(릴리스 제외) 전역 옵션
-            total = problems.Count;
-            problems.AddRange(w.VerifyEffectImmuneUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-58): 무효화 카드 목록 + 효과 면역 카드 체인 금지(발동 차단)
-            total = problems.Count;
-            problems.AddRange(w.VerifyNegateImmuneUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-59): 파괴 카드 목록 + 파괴 내성 카드 체인 금지(발동 차단)
-            total = problems.Count;
-            problems.AddRange(w.VerifyDestroyCardUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-72): ⑤ 루트 목록에서 루트 삭제 (− 루트 버튼 / Delete 키)
-            total = problems.Count;
-            problems.AddRange(w.VerifyRouteDeleteUi());
-            problems.AddRange(w.VerifyRouteAuthoritativeUi());
-            problems.AddRange(w.VerifyGeneratedCodeUi());
-            problems.AddRange(w.VerifyRouteSearchUi());
-            problems.AddRange(w.VerifyRouteStepPopupUi());
-            problems.AddRange(w.VerifyCondPreviewUi());
-            problems.AddRange(w.VerifyRouteWindowUi());
-            problems.AddRange(w.VerifyRouteProbeUi());
-            problems.AddRange(w.VerifyRouteExactUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-61): 다른 규칙 JSON 불러오기(템플릿 재사용)
-            total = problems.Count;
-            problems.AddRange(w.VerifyImportJsonUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-62): 다른 JSON 추가(병합) — 중복 건너뜀 · 우선순위 이어붙임 · 전역 유지
-            total = problems.Count;
-            problems.AddRange(w.VerifyMergeProfileUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-63): C#5 검증기(생성 코드 csc 컴파일 + 안드로이드 금지 API)
-            total = problems.Count;
-            problems.AddRange(w.VerifyCSharp5VerifierUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-65): 로그 진단 강화 — hit rule=N + 후보 목록
-            total = problems.Count;
-            problems.AddRange(w.VerifyHitLogUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-66): ⚙ AI 설정 검색 상자
-            total = problems.Count;
-            problems.AddRange(w.VerifySettingsSearchUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-67): 설정 기본값/변경됨 배지 + @변경 필터 + 되돌리기
-            total = problems.Count;
-            problems.AddRange(w.VerifySettingBadgesUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-
-            // 2026-11-02 (B-68): 규칙 JSON 형식 판별(분석 덤프 오인 방지)
-            total = problems.Count;
-            problems.AddRange(w.VerifyProfileJsonGuardUi());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
-            total = problems.Count;
-            problems.AddRange(w.VerifyB24Ui());
-            for (var i = total; i < problems.Count; i++)
-                Console.Error.WriteLine("UICHECK PROBLEM " + problems[i]);
             Console.WriteLine(problems.Count == 0 ? "UICHECK OK" : "UICHECK FAIL " + problems.Count);
+            if (!string.IsNullOrWhiteSpace(only))
+                Console.WriteLine("only=" + only + " checks=" + selected.Count + "/" + checks.Length);
             Console.WriteLine("tabs=" + w.MainTabCount +
                               " ruleSubTabs=" + w.RuleSubTabCount +
                               " ruleSubTabsOk=" + (w.RuleSubTabsOk ? "OK" : "NG") +
@@ -366,6 +379,28 @@ public partial class App : Application
     }
 
     /// <summary>
+    /// MainWindow 생성 어댑터 — P1-10: headless 일 때 (bool) 생성자 또는 HeadlessMode 속성을 리플렉션으로 적용한다.
+    /// (ui-ux-fixer 가 MainWindow(bool headless) 생성자 또는 writable HeadlessMode 속성을 추가하면 자동 연결)
+    /// </summary>
+    private static MainWindow CreateMainWindow(bool headless)
+    {
+        if (!headless) return new MainWindow();
+        try
+        {
+            var ctor = typeof(MainWindow).GetConstructor(new[] { typeof(bool) });
+            if (ctor != null) return (MainWindow)ctor.Invoke(new object[] { true });
+            var w = new MainWindow();
+            var prop = typeof(MainWindow).GetProperty("HeadlessMode", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            if (prop != null && prop.CanWrite && prop.PropertyType == typeof(bool)) prop.SetValue(w, true);
+            return w;
+        }
+        catch
+        {
+            return new MainWindow();
+        }
+    }
+
+    /// <summary>
     /// 창을 띄우지 않고 리플레이(.yrpX)를 파싱해 ⑤ 전개 루트 추출 결과를 콘솔에 출력한다.
     /// 사용: --replay &lt;파일&gt; [내쪽 0|1] [EDOPro폴더]
     /// </summary>
@@ -373,6 +408,7 @@ public partial class App : Application
     {
         try
         {
+            if (args.Length < 2) return UsageError("--replay <파일.yrpX> [내쪽 0|1] [EDOPro폴더]");
             var path = Path.GetFullPath(args[1]);
             var side = -1;
             if (args.Length >= 3 && int.TryParse(args[2], out var s) && (s == 0 || s == 1)) side = s;
@@ -468,12 +504,21 @@ public partial class App : Application
     {
         try
         {
+            if (args.Length < 2) return UsageError("--routetest <rules.json> [<out.json>]");
             var path = Path.GetFullPath(args[1]);
+            if (!File.Exists(path)) { Console.Error.WriteLine("파일 없음: " + path); return 2; }
+            var text = File.ReadAllText(path);
+            if (!ProfileJsonGuard.IsEditorProfile(text, out var guardErr))
+            {
+                Console.Error.WriteLine("RULES FORMAT ERROR: " + guardErr + " (" + path + ")");
+                return 5;
+            }
+            // P2-6: 기본 출력 경로는 D: 우선(D:\rea-out\_probe), 없으면 Temp
             var outPath = args.Length >= 3
                 ? Path.GetFullPath(args[2])
-                : Path.Combine(Path.GetTempPath(), "route-roundtrip.json");
+                : Path.Combine(DefaultProbeDir(), "route-roundtrip.json");
 
-            var p = JsonSerializer.Deserialize<AiProfile>(File.ReadAllText(path), WindBotProject.JsonOpts);
+            var p = JsonSerializer.Deserialize<AiProfile>(text, WindBotProject.JsonOpts);
             if (p == null) { Console.Error.WriteLine("JSON 파싱 실패: " + path); return 2; }
 
             Console.WriteLine("FILE " + path);
@@ -527,11 +572,19 @@ public partial class App : Application
     private static int ChoiceCondTotal(AiProfile? p) =>
         (p?.Choices ?? new List<ChoiceRule>()).Sum(c => (c == null || c.Conditions == null) ? 0 : c.Conditions.Count);
 
-    private static int RunDeckTest(string windBotRoot)
+    /// <summary>
+    /// P2-6 (2026-12-22): 덱 저장/재읽기 왕복 검사 — **라이브 WindBot\Decks 를 오염시키지 않도록**
+    /// 임시 폴더(D:\rea-out\_probe\decktest\run-…, D: 없으면 %TEMP%)에서 수행하고 종료 시 삭제한다.
+    /// </summary>
+    private static int RunDeckTest(string[] args)
     {
+        var baseDir = Path.Combine(DefaultProbeDir(), "decktest");
+        var tempRoot = Path.Combine(baseDir, "run-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6));
         try
         {
-            var project = new WindBotProject(windBotRoot);
+            Directory.CreateDirectory(tempRoot);
+            Console.WriteLine("TEMP " + tempRoot + "  (라이브 Decks 폴더 사용 안 함)");
+            var project = new WindBotProject(tempRoot);
             const string name = "ZZEditorTest";
             project.WriteDeck(name, "#created by test\n#main\n11111111\n11111111\n\n#extra\n22222222\n\n!side\n33333333\n33333333\n");
             var back = project.ReadDeck(name);
@@ -559,6 +612,33 @@ public partial class App : Application
             Console.Error.WriteLine("ERROR " + ex.Message);
             return 2;
         }
+        finally
+        {
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    /// <summary>P2-6: 임시/프로브 출력 기본 폴더 — D: 우선(D:\rea-out\_probe), 없으면 Temp.</summary>
+    private static string DefaultProbeDir()
+    {
+        try
+        {
+            if (Directory.Exists("D:\\"))
+            {
+                var dir = @"D:\rea-out\_probe";
+                Directory.CreateDirectory(dir);
+                return dir;
+            }
+        }
+        catch { }
+        return Path.GetTempPath();
+    }
+
+    /// <summary>CDB 0개 경고 — 같은 이름 카드 별칭(sameNameAliases)이 조용히 축소되는 것을 막기 위해 명시적으로 경고한다.</summary>
+    private static void WarnIfNoCdb(int cdbCount)
+    {
+        if (cdbCount > 0) return;
+        Console.WriteLine("WARN CDB 0개 — cards.cdb 를 찾지 못했습니다. 같은 이름 카드 별칭(sameNameAliases)이 자기 자신만으로 축소됩니다. --cdb-root <cdb폴더|파일> 로 지정하세요.");
     }
 
     private static int RunDbScan(string windBotRoot)
@@ -823,6 +903,7 @@ public partial class App : Application
     /// </summary>
     private static int RunEffectDesc(string[] args)
     {
+        if (args.Length < 2) return UsageError("--effectdesc <카드ID> [EDOPro폴더]");
         int cardId;
         if (!int.TryParse(args[1], out cardId) || cardId <= 0)
         {
@@ -873,27 +954,46 @@ public partial class App : Application
     {
         try
         {
-            var path = Path.GetFullPath(args[1]);
+            string? pathArg = null, rootArg = null, cdbRootArg = null;
+            var allowUnsafe = false;
+            for (var i = 1; i < args.Length; i++)
+            {
+                var a = args[i];
+                if (string.Equals(a, "--allow-android-unsafe", StringComparison.OrdinalIgnoreCase)) { allowUnsafe = true; continue; }
+                if (string.Equals(a, "--cdb-root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { cdbRootArg = args[++i]; continue; }
+                if (a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --check 옵션: " + a);
+                    return 2;
+                }
+                if (pathArg == null) pathArg = a;
+                else if (rootArg == null) rootArg = a;
+                else { Console.Error.WriteLine("인자가 너무 많습니다: " + a); return 2; }
+            }
+            if (string.IsNullOrWhiteSpace(pathArg)) return UsageError("--check <rules.json> [<EDOPro폴더>] [--cdb-root <폴더|cdb>] [--allow-android-unsafe]");
+            var path = Path.GetFullPath(pathArg);
             if (!File.Exists(path)) { Console.Error.WriteLine("파일 없음: " + path); return 2; }
 
-            var root = args.Length >= 3 ? Path.GetFullPath(args[2]) : (AppSettings.Load().EdoproPath ?? "");
+            // P1-2: ProfileLoader(ProfileJsonGuard + 역직렬화 + 마이그레이션 + 기본 유효성) — 분석 덤프/비규칙 JSON 차단 (exit 5)
+            if (!ProfileLoader.Read(path, out var p, out var guardErr) || p == null)
+            {
+                Console.Error.WriteLine("RULES FORMAT ERROR: " + guardErr + " (" + path + ")");
+                return 5;
+            }
+
+            var root = !string.IsNullOrWhiteSpace(rootArg) ? Path.GetFullPath(rootArg!) : (AppSettings.Load().EdoproPath ?? "");
             var windbot = Path.Combine(root, "WindBot");
+            if (!Directory.Exists(windbot) && Directory.Exists(root) && File.Exists(Path.Combine(root, "WindBot.exe"))) windbot = root;
             if (!Directory.Exists(windbot)) { Console.Error.WriteLine("WindBot 폴더 없음: " + windbot); return 2; }
             var project = new WindBotProject(windbot);
 
-            var p = JsonSerializer.Deserialize<AiProfile>(File.ReadAllText(path), WindBotProject.JsonOpts);
-            if (p == null) { Console.Error.WriteLine("규칙 JSON 형식이 아닙니다"); return 2; }
-            RuleMigration.Normalize(p);
-
-            try
-            {
-                var cands = CardDatabase.FindCandidates(windbot);
-                if (cands.Count > 0) CardDatabase.Instance.OpenMany(cands);
-            }
-            catch { }
+            var cdbCount = EnsureCardDatabase(windbot, cdbRootArg);
+            WarnIfNoCdb(cdbCount);
+            Console.WriteLine("CDB " + cdbCount + " aliases=" + CardDatabase.Instance.AliasGroupCount);
 
             var cls = RuleCodeGen.ClassName(p.Engine);
             var src = RuleCodeGen.Generate(p);
+            foreach (var w in RuleCodeGen.Warnings) Console.WriteLine("WARN " + w);
             Console.WriteLine("engine=" + p.Engine + " cls=" + cls + " lines=" + src.Split('\n').Length +
                               " actions=" + p.Actions.Count + " choices=" + p.Choices.Count + " forbids=" + p.Forbids.Count);
 
@@ -901,7 +1001,6 @@ public partial class App : Application
             foreach (var d in r.Items) Console.Error.WriteLine("  " + d);
             var warn = CSharp5Verifier.ScanForbiddenApis(src);
             foreach (var w in warn) Console.WriteLine("  [android] " + w);
-            var allowUnsafe = Array.IndexOf(args, "--allow-android-unsafe") >= 0;
             var androidOk = warn.Count == 0 || !p.AndroidSafeCheck || allowUnsafe;
             if (!androidOk) Console.Error.WriteLine("  → 안드로이드에서 죽는 API 입니다(게이트). --allow-android-unsafe 로 무시할 수 있습니다.");
             Console.WriteLine(r.Ok ? "CHECK OK (C#5)" : ("CHECK FAIL " + r.Items.Count));
@@ -923,6 +1022,7 @@ public partial class App : Application
     {
         try
         {
+            if (args.Length < 2) return UsageError("--scaffold <executor.cs> [out.json] [전역CardId소스]");
             var src = Path.GetFullPath(args[1]);
             if (!File.Exists(src)) { Console.Error.WriteLine("파일 없음: " + src); return 2; }
             var outPath = args.Length >= 3 ? Path.GetFullPath(args[2]) : Path.ChangeExtension(src, ".rules.json");
@@ -981,13 +1081,19 @@ public partial class App : Application
     {
         try
         {
+            if (args.Length < 3) return UsageError("--gen <profile.json> <out.cs> [<windbotFolder>]");
             var profilePath = Path.GetFullPath(args[1]);
             var outPath = Path.GetFullPath(args[2]);
-            var profile = JsonSerializer.Deserialize<AiProfile>(File.ReadAllText(profilePath), WindBotProject.JsonOpts);
-            if (profile == null) { Console.Error.WriteLine("profile json 파싱 실패"); return 2; }
-            RuleMigration.Normalize(profile);
+            if (!File.Exists(profilePath)) { Console.Error.WriteLine("파일 없음: " + profilePath); return 2; }
+            // P1-2: ProfileLoader — 형식 검사 + 역직렬화 + 정규화 통합
+            if (!ProfileLoader.Read(profilePath, out var profile, out var guardErr) || profile == null)
+            {
+                Console.Error.WriteLine("RULES FORMAT ERROR: " + guardErr + " (" + profilePath + ")");
+                return 5;
+            }
             // B-12: --gen 도 별칭을 해석한다 (EDOPro 경로는 3번째 인자 → 없으면 저장된 설정)
             var cdb = EnsureCardDatabase(args.Length >= 4 ? Path.GetFullPath(args[3]) : null);
+            WarnIfNoCdb(cdb);
             var src = RuleCodeGen.Generate(profile);
             foreach (var w in RuleCodeGen.Warnings) Console.WriteLine("WARN " + w);
             Console.WriteLine("CDB " + cdb + " aliases=" + CardDatabase.Instance.AliasGroupCount);
@@ -1008,19 +1114,36 @@ public partial class App : Application
     /// 헤드리스 코드젠이 같은 이름 카드 별칭(B-12)을 해석할 수 있도록 카드 DB 를 연다 (읽기 전용).
     /// 이미 열려 있으면 그대로 쓴다. 반환값 = 열린 cdb 수 (0 = 못 열었음 → 별칭은 자기 자신만).
     /// </summary>
-    private static int EnsureCardDatabase(string? windBotRoot)
+    private static int EnsureCardDatabase(string? windBotRoot, string? cdbRoot = null)
     {
         if (CardDatabase.Instance.IsOpen) return CardDatabase.Instance.Paths.Count;
         try
         {
-            var root = windBotRoot;
-            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            var candidates = new List<string>();
+            // P1-3: --cdb-root <폴더|cdb파일> — 격리된 WindBot 사본에서도 실제 cdb 를 연결한다
+            if (!string.IsNullOrWhiteSpace(cdbRoot))
             {
-                var edopro = AppSettings.Load().EdoproPath;
-                if (string.IsNullOrWhiteSpace(edopro) || !Directory.Exists(edopro)) return 0;
-                root = Directory.Exists(Path.Combine(edopro, "WindBot")) ? Path.Combine(edopro, "WindBot") : edopro;
+                var cr = Path.GetFullPath(cdbRoot);
+                if (File.Exists(cr)) candidates.Add(cr);
+                else if (Directory.Exists(cr))
+                {
+                    candidates.AddRange(Directory.EnumerateFiles(cr, "*.cdb",
+                        new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
+                        .OrderBy(x => x));
+                }
             }
-            var candidates = CardDatabase.FindCandidates(root!);
+            if (candidates.Count == 0)
+            {
+                var root = windBotRoot;
+                if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+                {
+                    var edopro = AppSettings.Load().EdoproPath;
+                    if (string.IsNullOrWhiteSpace(edopro) || !Directory.Exists(edopro)) return 0;
+                    root = Directory.Exists(Path.Combine(edopro, "WindBot")) ? Path.Combine(edopro, "WindBot") : edopro;
+                }
+                candidates.AddRange(CardDatabase.FindCandidates(root!));
+            }
+            candidates = candidates.Distinct(StringComparer.OrdinalIgnoreCase).Where(File.Exists).ToList();
             if (candidates.Count == 0) return 0;
             CardDatabase.Instance.OpenMany(candidates);
             return CardDatabase.Instance.Paths.Count;
@@ -1032,6 +1155,7 @@ public partial class App : Application
     {
         try
         {
+            if (args.Length < 3) return UsageError("--export <봇이름> <out.zip> [<windbotFolder>]");
             var botName = args[1];
             var outZip = Path.GetFullPath(args[2]);
             var root = args.Length >= 4 ? Path.GetFullPath(args[3]) : Path.GetFullPath(".");
@@ -1061,28 +1185,74 @@ public partial class App : Application
     {
         try
         {
-            var profilePath = Path.GetFullPath(args[1]);
-            var profile = JsonSerializer.Deserialize<AiProfile>(File.ReadAllText(profilePath), WindBotProject.JsonOpts);
-            RuleMigration.Normalize(profile);
-            if (profile == null)
+            string? profileArg = null, rootArg = null, cdbRootArg = null;
+            var skipPreverify = false;
+            var allowUnsafe = false;
+            for (var i = 1; i < args.Length; i++)
             {
-                Console.Error.WriteLine("profile json 파싱 실패");
-                return 2;
+                var a = args[i];
+                if (string.Equals(a, "--skip-preverify", StringComparison.OrdinalIgnoreCase)) { skipPreverify = true; continue; }
+                if (string.Equals(a, "--allow-android-unsafe", StringComparison.OrdinalIgnoreCase)) { allowUnsafe = true; continue; }
+                if (string.Equals(a, "--cdb-root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { cdbRootArg = args[++i]; continue; }
+                if (a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --build 옵션: " + a);
+                    return 2;
+                }
+                if (profileArg == null) profileArg = a;
+                else if (rootArg == null) rootArg = a;
+                else { Console.Error.WriteLine("인자가 너무 많습니다: " + a); return 2; }
+            }
+            if (string.IsNullOrWhiteSpace(profileArg))
+                return UsageError("--build <profile.json> [<windbotFolder>] [--cdb-root <폴더|cdb>] [--skip-preverify] [--allow-android-unsafe]");
+
+            var profilePath = Path.GetFullPath(profileArg);
+            if (!File.Exists(profilePath)) { Console.Error.WriteLine("파일 없음: " + profilePath); return 2; }
+
+            // P1-2: ProfileLoader(ProfileJsonGuard 포함) — 분석 덤프/비규칙 JSON 을 빈 프로필로 빌드하는 사고 방지 (exit 5)
+            if (!ProfileLoader.Read(profilePath, out var profile, out var guardErr) || profile == null)
+            {
+                Console.Error.WriteLine("RULES FORMAT ERROR: " + guardErr + " (" + profilePath + ")");
+                return 5;
             }
 
-            string root = args.Length >= 3
-                ? Path.GetFullPath(args[2])
-                : Path.GetDirectoryName(profilePath) ?? ".";
+            string root = !string.IsNullOrWhiteSpace(rootArg)
+                ? Path.GetFullPath(rootArg!)
+                : (Path.GetDirectoryName(profilePath) ?? ".");
             var project = new WindBotProject(root);
 
-            // B-12: 같은 이름 카드 별칭을 해석하려면 cdb 가 필요하다 (읽기 전용)
-            var cdb = EnsureCardDatabase(project.Root);
+            // B-12: 같은 이름 카드 별칭을 해석하려면 cdb 가 필요하다 (읽기 전용) + P1-3 --cdb-root
+            var cdb = EnsureCardDatabase(project.Root, cdbRootArg);
+            WarnIfNoCdb(cdb);
             var source = RuleCodeGen.Generate(profile);
             foreach (var w in RuleCodeGen.Warnings) Console.WriteLine("WARN " + w);
             Console.WriteLine("CDB " + cdb + " aliases=" + CardDatabase.Instance.AliasGroupCount);
             var cls = RuleCodeGen.ClassName(profile.Engine);
-            var res = PluginBuilder.BuildFromSource(project, cls, source);
 
+            // P1-3: --build 사전검증 (UI [생성+컴파일] 의 PreBuildVerify 와 같은 게이트)
+            if (!skipPreverify)
+            {
+                Console.WriteLine("PREVERIFY C#5 ...");
+                var vr = CSharp5Verifier.Verify(project, source, cls);
+                if (!vr.Ok)
+                {
+                    foreach (var d in vr.Items) Console.Error.WriteLine("  " + d);
+                    Console.Error.WriteLine("PREVERIFY FAIL " + vr.Items.Count + "건 (C#5)");
+                    return 3;
+                }
+                var warn = CSharp5Verifier.ScanForbiddenApis(source);
+                foreach (var w in warn) Console.WriteLine("  [android] " + w);
+                var androidOk = warn.Count == 0 || !profile.AndroidSafeCheck || allowUnsafe;
+                if (!androidOk)
+                {
+                    Console.Error.WriteLine("PREVERIFY FAIL — 안드로이드에서 죽는 API 입니다(게이트). --allow-android-unsafe 로 무시할 수 있습니다.");
+                    return 4;
+                }
+                Console.WriteLine("PREVERIFY OK");
+            }
+            else Console.WriteLine("PREVERIFY SKIPPED (--skip-preverify)");
+
+            var res = PluginBuilder.BuildFromSource(project, cls, source);
             if (res.Ok)
             {
                 Console.WriteLine("OK " + res.OutputPath);
@@ -1096,6 +1266,162 @@ public partial class App : Application
         catch (Exception ex)
         {
             Console.Error.WriteLine("ERROR " + ex.Message);
+            return 3;
+        }
+    }
+
+    /// <summary>
+    /// P1-12: `--analyze-deck &lt;ydk&gt; [&lt;edoproDir&gt;] [--out &lt;json&gt;] [--cdb-root &lt;폴더|cdb&gt;]`
+    /// .ydk 정적 분석 결과(카드 메타 + Lua 사실)를 JSON 으로 출력한다.
+    /// </summary>
+    private static int RunAnalyzeDeck(string[] args)
+    {
+        try
+        {
+            string? ydkArg = null, edoproArg = null, outArg = null, cdbRootArg = null;
+            for (var i = 1; i < args.Length; i++)
+            {
+                var a = args[i];
+                if (string.Equals(a, "--out", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { outArg = args[++i]; continue; }
+                if (string.Equals(a, "--edopro", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { edoproArg = args[++i]; continue; }
+                if (string.Equals(a, "--cdb-root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { cdbRootArg = args[++i]; continue; }
+                if (a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --analyze-deck 옵션: " + a);
+                    return 2;
+                }
+                if (ydkArg == null) ydkArg = a;
+                else if (edoproArg == null) edoproArg = a;
+                else { Console.Error.WriteLine("인자가 너무 많습니다: " + a); return 2; }
+            }
+            if (string.IsNullOrWhiteSpace(ydkArg))
+                return UsageError("--analyze-deck <ydk> [<edoproDir>] [--out <json>] [--cdb-root <폴더|cdb>]");
+            var ydkPath = Path.GetFullPath(ydkArg);
+            if (!File.Exists(ydkPath)) { Console.Error.WriteLine("덱 파일 없음: " + ydkPath); return 2; }
+
+            var edopro = ResolveEdopro(edoproArg, ydkPath);
+            var result = DeckAnalyzer.Analyze(ydkPath, edopro, cdbRootArg);
+            var json = DeckAnalyzer.ToJson(result, indented: true);
+            if (!string.IsNullOrWhiteSpace(outArg))
+            {
+                var outPath = Path.GetFullPath(outArg);
+                var dir = Path.GetDirectoryName(outPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(outPath, json, new System.Text.UTF8Encoding(false));
+                foreach (var w in result.Warnings) Console.Error.WriteLine("WARN " + w);
+                Console.WriteLine("OUT " + outPath);
+                Console.WriteLine("SUMMARY " + result.Summary);
+            }
+            else
+            {
+                Console.WriteLine(json);
+                foreach (var w in result.Warnings) Console.Error.WriteLine("WARN " + w);
+            }
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("ANALYZE-DECK ERROR " + ex.GetType().Name + ": " + ex.Message);
+            return 3;
+        }
+    }
+
+    /// <summary>
+    /// P1-12: `--validate &lt;rules.json&gt; [--json] [--strict]` — 규칙 논리 오류 정적 검증.
+    /// 종료 코드: 0 통과 · 1 오류(또는 --strict 시 경고 포함) · 5 ProfileJsonGuard 형식 오류.
+    /// </summary>
+    private static int RunValidate(string[] args)
+    {
+        try
+        {
+            string? pathArg = null;
+            var jsonOut = false;
+            var strict = false;
+            for (var i = 1; i < args.Length; i++)
+            {
+                var a = args[i];
+                if (string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase)) { jsonOut = true; continue; }
+                if (string.Equals(a, "--strict", StringComparison.OrdinalIgnoreCase)) { strict = true; continue; }
+                if (a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --validate 옵션: " + a);
+                    return 2;
+                }
+                if (pathArg == null) pathArg = a;
+                else { Console.Error.WriteLine("인자가 너무 많습니다: " + a); return 2; }
+            }
+            if (string.IsNullOrWhiteSpace(pathArg)) return UsageError("--validate <rules.json> [--json] [--strict]");
+            var path = Path.GetFullPath(pathArg);
+            if (!File.Exists(path)) { Console.Error.WriteLine("파일 없음: " + path); return 2; }
+
+            var text = File.ReadAllText(path);
+            var report = RuleValidator.ValidateJson(text, out var parseErr, path);
+            if (report == null)
+            {
+                Console.Error.WriteLine("RULES FORMAT ERROR: " + parseErr + " (" + path + ")");
+                return 5;
+            }
+            if (jsonOut) Console.WriteLine(RuleValidator.ToJson(report, indented: true));
+            else Console.Write(RuleValidator.ToText(report));
+            var ok = strict ? report.OkStrict : report.Ok;
+            return ok ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("VALIDATE ERROR " + ex.GetType().Name + ": " + ex.Message);
+            return 3;
+        }
+    }
+
+    /// <summary>
+    /// P1-11: `--deploy-nas &lt;rules.json&gt; [--dry-run] [--apply] [--windbot &lt;폴더&gt;] [--key &lt;ssh키&gt;] [--json]`
+    /// 기본은 dry-run(계획·로컬 해시만). 실제 업로드는 --apply 를 명시해야 한다.
+    /// </summary>
+    private static int RunDeployNas(string[] args)
+    {
+        try
+        {
+            string? rulesArg = null, windbotArg = null, keyArg = null;
+            var apply = false;
+            var dryRunFlag = false;
+            var jsonOut = false;
+            for (var i = 1; i < args.Length; i++)
+            {
+                var a = args[i];
+                if (string.Equals(a, "--apply", StringComparison.OrdinalIgnoreCase)) { apply = true; continue; }
+                if (string.Equals(a, "--dry-run", StringComparison.OrdinalIgnoreCase)) { dryRunFlag = true; continue; }
+                if (string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase)) { jsonOut = true; continue; }
+                if (string.Equals(a, "--windbot", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { windbotArg = args[++i]; continue; }
+                if (string.Equals(a, "--key", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { keyArg = args[++i]; continue; }
+                if (a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --deploy-nas 옵션: " + a);
+                    return 2;
+                }
+                if (rulesArg == null) rulesArg = a;
+                else { Console.Error.WriteLine("인자가 너무 많습니다: " + a); return 2; }
+            }
+            if (string.IsNullOrWhiteSpace(rulesArg))
+                return UsageError("--deploy-nas <rules.json> [--dry-run] [--apply] [--windbot <폴더>] [--key <ssh키>]");
+            if (dryRunFlag) apply = false;   // --dry-run 이 항상 우선
+
+            var res = NasDeployer.Deploy(rulesArg, apply, windbotArg, keyArg);
+            if (jsonOut)
+            {
+                var opts = new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                };
+                Console.WriteLine(JsonSerializer.Serialize(res, opts));
+            }
+            else Console.Write(NasDeployer.Format(res));
+            return res.Ok ? 0 : 4;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("DEPLOY-NAS ERROR " + ex.GetType().Name + ": " + ex.Message);
             return 3;
         }
     }

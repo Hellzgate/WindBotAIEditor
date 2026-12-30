@@ -35,6 +35,7 @@ namespace WindBotAIEditor
             if (w.ShowDialog() == true)
             {
                 a.RawBody = w.Body;
+                MarkDirty();
                 Status("원본 코드 수정: " + a.Type + " / " + a.Card + " — [규칙 저장] 후 [생성 + 컴파일] 하세요");
             }
         }
@@ -94,8 +95,9 @@ namespace WindBotAIEditor
             }
             catch (Exception ex)
             {
-                report = "[사전 검증] 실패: " + ex.Message;
-                return true;   // 검증기 자체 오류로 빌드를 막지는 않는다
+                // P1-3: 검증기 오류 시 fail-closed — 경고를 남기고 빌드를 중단한다.
+                report = "[사전 검증] 검증기 오류로 빌드를 중단했습니다(fail-closed): " + ex.Message;
+                return false;
             }
         }
         /// <summary>
@@ -109,6 +111,7 @@ namespace WindBotAIEditor
                         + "  ·  단계 " + stepNo + "  ·  편집 대상(루트 진입 조건 / 순위)을 골라 그 자리에서 고치세요. 닫으면 바로 반영됩니다.";
             var w = new RouteStepWindow(set, step, stepNo, hint, preselectRank) { Owner = this };
             w.ShowDialog();
+            MarkDirty();
             // 팝업에서 고친 값이 본 화면 배지/요약에 바로 보이게 (조건 객체를 직접 고치므로 재바인딩만)
             RefreshGroupBadges(GridActions?.ItemsSource);
             RefreshGroupBadges(GridConds?.ItemsSource);

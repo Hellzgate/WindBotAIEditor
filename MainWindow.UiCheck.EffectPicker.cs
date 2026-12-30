@@ -565,11 +565,16 @@ namespace WindBotAIEditor
                 if (srcOn.IndexOf("LogHit(", StringComparison.Ordinal) < 0) problems.Add("b65: hit rule 로그(LogHit)가 없습니다");
                 if (srcOn.IndexOf("cards=[", StringComparison.Ordinal) < 0) problems.Add("b65: 후보 목록(cards=[) 로그가 없습니다");
                 if (srcOn.IndexOf("hit rule=", StringComparison.Ordinal) < 0) problems.Add("b65: 'hit rule=' 문구가 없습니다");
+                var onHitCalls = System.Text.RegularExpressions.Regex.Matches(srcOn, @"(?m)^\s*(?:\{\s*)?LogHit\(").Count;
+                if (onHitCalls == 0) problems.Add("b65: 로그 ON 인데 LogHit 호출이 생성되지 않음");
 
+                // 2026-12-22 (P0-3): LogHit 메서드 선언부는 로그 OFF 에도 항상 생성된다.
+                //   호출부 기준으로 검증해야 한다(off.Choices.Add 이후 생성된 소스 사용).
                 var off = new AiProfile { Engine = "probeHitOff", FreePlay = true, DebugEffectLog = false };
                 off.Choices.Add(new ChoiceRule { On = "SelectCard", Pick = "firstAvailable", Priority = 10 });
                 var srcOff = RuleCodeGen.Generate(off);
-                if (srcOff.IndexOf("LogHit(", StringComparison.Ordinal) >= 0) problems.Add("b65: 로그 OFF 인데 LogHit 생성됨");
+                var offHitCalls = System.Text.RegularExpressions.Regex.Matches(srcOff, @"(?m)^\s*(?:\{\s*)?LogHit\(").Count;
+                if (offHitCalls > 0) problems.Add("b65: 로그 OFF 인데 LogHit 호출이 생성됨 (" + offHitCalls + ")");
 
                 if (problems.Count == 0)
                     System.Console.Error.WriteLine("b65 hitLog ok on=OK off=0");

@@ -36,7 +36,7 @@
                 BorderBrush="{DynamicResource BorderBrush2}">
             <StackPanel>
                 <TextBlock FontSize="12" TextWrapping="Wrap"
-                           Text="내 1번째 턴 → 선공 전개 루트 · 내 2번째 턴 → 후공 전개 루트. 내 3번째 턴부터는 기록하지 않습니다. 적용하면 기존 두 루트를 모두 지우고 교체합니다."/>
+                           Text="트랙은 실제 선공/후공 기준입니다 — 내가 선공이면 내 1·2번째 턴 모두 선공 전개 루트, 내가 후공이면 모두 후공 전개 루트로 분류합니다. 내 3번째 턴부터는 기록하지 않습니다. 적용하면 현재 선택한 트랙의 루트를 교체합니다."/>
                 <TextBlock x:Name="TxtWarn" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
                            Foreground="{StaticResource WarnFg}"/>
             </StackPanel>

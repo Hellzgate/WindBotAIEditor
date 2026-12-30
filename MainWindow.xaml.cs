@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -9,6 +11,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 using WindBotAIEditor.Models;
@@ -63,6 +66,19 @@ namespace WindBotAIEditor
         private WindBotProject? _project;
         private AiProfile _profile = new AiProfile();
         private string[] _allDecks = Array.Empty<string>();
+
+        // ===== P0-2: 미저장 편집 보호 / 원자적 저장 =====
+        /// <summary>헤드리스(--uicheck/--shot 등) 모드 — 설정 저장·모달·타이머·백그라운드 스캔을 차단한다.</summary>
+        public bool HeadlessMode { get; }
+        private bool _isDirty;
+        private bool _suppressDirty = true;
+        private bool _skipDirtyPromptOnce;
+        private bool _deckChangeBusy;
+        private string? _lastDeckFile;
+        private const int ProfileBackupKeep = 10;
+        private static readonly UTF8Encoding ProfileUtf8NoBom = new UTF8Encoding(false);
+        /// <summary>미저장 편집 여부 (--uicheck/테스트용 공개)</summary>
+        public bool IsDirty => _isDirty;
 
         private readonly ObservableCollection<BotEntry> _bots = new();
         private readonly ObservableCollection<ActionRule> _actions = new();
@@ -129,8 +145,11 @@ namespace WindBotAIEditor
             new ChoiceOption { Id = "second", Label = "후공" },
         };
 
-        public MainWindow()
+        public MainWindow() : this(false) { }
+
+        public MainWindow(bool headless)
         {
+            HeadlessMode = headless;
             InitializeComponent();
 
             GridBots.ItemsSource = _bots;
@@ -175,6 +194,11 @@ namespace WindBotAIEditor
             // B-24: 카탈로그 스캔(백그라운드)이 끝나면 상태줄 경고를 갱신한다
             PreReleaseCatalog.Instance.Ready += OnPreReleaseCatalogReady;
             TryAutoDetect(silent: true);
+
+            HookDirtyTracking();
+            _suppressDirty = false;
+            _isDirty = false;
+            UpdateProfilePath();
         }
 
         // ================= 테마 =================
@@ -191,9 +215,12 @@ namespace WindBotAIEditor
             var md = Application.Current.Resources.MergedDictionaries;
             if (md.Count > 0) md[0] = dict; else md.Add(dict);
 
-            var s = AppSettings.Load();
-            s.DarkMode = dark;
-            s.Save();
+            if (!HeadlessMode)
+            {
+                var s = AppSettings.Load();
+                s.DarkMode = dark;
+                s.Save();
+            }
         }
 
         // ================= 시작 / 경로 =================
@@ -218,6 +245,7 @@ namespace WindBotAIEditor
 
         private void PromptForEdopro()
         {
+            if (HeadlessMode) return;   // P1-10: 헤드리스에서는 모달을 띄우지 않는다
             var dlg = new OpenFolderDialog { Title = "EDOPro 폴더를 선택하세요 (EDOPro.exe 가 있는 폴더)" };
             if (dlg.ShowDialog() != true) return;
 
@@ -269,13 +297,13 @@ namespace WindBotAIEditor
 
             var settings = AppSettings.Load();
             settings.EdoproPath = edopro;
-            settings.Save();
+            if (!HeadlessMode) settings.Save();
 
             OpenCardDatabase(edopro);
             ThemeCatalog.Instance.Load(edopro);
             UpdateProfilePath();
             // B-24: 프리릴리즈 / 정규 카드 ID 매핑을 백그라운드에서 만든다 (UI 를 막지 않는다)
-            PreReleaseCatalog.Instance.StartScan(edopro);
+            if (!HeadlessMode) PreReleaseCatalog.Instance.StartScan(edopro);
             LoadBots();
             LoadDecks();
             RefreshDialogFiles();
@@ -327,7 +355,8 @@ namespace WindBotAIEditor
         private void UpdateProfilePath()
         {
             if (TxtProfilePath == null) return;
-            TxtProfilePath.Text = _project == null ? "" : "→ " + ProfilePath;
+            var baseText = _project == null ? "" : "→ " + ProfilePath;
+            TxtProfilePath.Text = baseText + (_isDirty && baseText.Length > 0 ? "  ● 미저장 변경" : "");
         }
 
         private void OnEngineNameChanged(object sender, TextChangedEventArgs e) => UpdateProfilePath();
@@ -375,6 +404,18 @@ namespace WindBotAIEditor
         }
 
         private void ApplyProfile(AiProfile p)
+        {
+            var prevSuppress = _suppressDirty;
+            _suppressDirty = true;
+            try { ApplyProfileCore(p); }
+            finally
+            {
+                _suppressDirty = prevSuppress;
+                UpdateProfilePath();
+            }
+        }
+
+        private void ApplyProfileCore(AiProfile p)
         {
             _profile = p;
             TxtEngineName.Text = p.Engine;
@@ -455,6 +496,7 @@ namespace WindBotAIEditor
         private void TryLoadProfile(string engine)
         {
             if (_project == null || string.IsNullOrWhiteSpace(engine)) return;
+            if (!_skipDirtyPromptOnce && !ConfirmUnsavedBeforeSwitch("다른 규칙 불러오기")) return;
             var path = Path.Combine(_project.ExecutorsDir, "_src", RuleCodeGen.ClassName(engine) + ".rules.json");
             if (!File.Exists(path))
             {
@@ -467,12 +509,25 @@ namespace WindBotAIEditor
                 UpdateRouteTrackUi();
                 GridActions.SelectedIndex = -1;
                 UpdatePreReleaseWarning();
+                ClearDirty();
                 return;
             }
             try
             {
-                var p = JsonSerializer.Deserialize<AiProfile>(File.ReadAllText(path), WindBotProject.JsonOpts);
-                if (p != null) { RuleMigration.Normalize(p); ApplyProfile(p); }
+                var text = File.ReadAllText(path);
+                // P1-2: 분석 덤프(decks-json)를 규칙 JSON 으로 오인하지 않도록 모든 로드 경로에 가드 적용
+                if (!ProfileJsonGuard.IsEditorProfile(text, out var why))
+                {
+                    Status("규칙 불러오기 실패: " + why);
+                    return;
+                }
+                var p = JsonSerializer.Deserialize<AiProfile>(text, WindBotProject.JsonOpts);
+                if (p != null)
+                {
+                    RuleMigration.Normalize(p);
+                    ApplyProfile(p);
+                    ClearDirty();
+                }
                 Status($"규칙 불러옴: {Path.GetFileName(path)} (행동 {_actions.Count} / 금지 {_forbids.Count} / " +
                        $"선공 루트 {RouteSetCount(false)}벌 {RouteStepCount(false)}단계 / 후공 루트 {RouteSetCount(true)}벌 {RouteStepCount(true)}단계)");
             }
@@ -483,16 +538,217 @@ namespace WindBotAIEditor
         {
             if (_project == null) { MessageBox.Show("EDOPro 폴더를 먼저 여세요."); return; }
             CommitGrids();
+            var p = CurrentProfile();
+            var path = ProfilePath;
+            if (!SaveProfileObject(p, out var err))
+            {
+                MessageBox.Show("저장 실패: " + err, "오류");
+                return;
+            }
+            Status("규칙 저장: " + path);
+            if (!HeadlessMode) MessageBox.Show("저장했습니다." + Environment.NewLine + path, "규칙 저장");
+        }
+
+        // ===== P0-2: 미저장 편집 추적 · 확인 · 원자적/백업 저장 =====
+
+        private void HookDirtyTracking()
+        {
+            foreach (var coll in new INotifyCollectionChanged[]
+                     {
+                         _actions, _choices, _forbids, _triggers, _opps, _routes, _routesSecond
+                     })
+                coll.CollectionChanged += OnDirtyCollectionChanged;
+
+            TrackDirty(TxtEngineName);
+            TrackDirty(TxtEngineDesc);
+            foreach (var cb in new[]
+                     {
+                         ChkFreePlay, ChkDebugEffect, ChkSameNameAliases, ChkShowPreErrata,
+                         ChkAttackOnlyWinnable, ChkLinkPlace, ChkRouteAuthoritative,
+                         ChkSkipResistantGlobal, ChkSkipDestructImmune, ChkSkipEffectImmune,
+                         ChkSkipEffectImmuneNegate, ChkSkipDestructImmuneDestroy, ChkAndroidSafe,
+                         ChkFreePlaySetSpell, ChkFreePlayProtectExtra
+                     })
+                TrackDirty(cb);
+            foreach (var cb in new[]
+                     {
+                         CmbRps, CmbTurnChoice, CmbDialog, CmbChainBasis,
+                         CmbDefaultPosition, CmbFreePlaySetKind
+                     })
+                TrackDirty(cb);
+            foreach (var grid in new[]
+                     {
+                         GridActions, GridConds, GridChoices, GridChoiceConds,
+                         GridForbids, GridForbidConds, GridTriggers, GridOpps
+                     })
+                if (grid != null) grid.CellEditEnding += OnDirtyCellEditEnding;
+        }
+
+        private void TrackDirty(TextBox? tb)
+        {
+            if (tb != null) tb.TextChanged += (_, __) => MarkDirty();
+        }
+
+        private void TrackDirty(CheckBox? cb)
+        {
+            if (cb == null) return;
+            cb.Checked += (_, __) => MarkDirty();
+            cb.Unchecked += (_, __) => MarkDirty();
+        }
+
+        private void TrackDirty(ComboBox? cb)
+        {
+            if (cb != null) cb.SelectionChanged += (_, __) => MarkDirty();
+        }
+
+        private void OnDirtyCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            if (e.OldItems != null)
+                foreach (var it in e.OldItems)
+                    if (it is INotifyPropertyChanged np) np.PropertyChanged -= OnTrackedItemPropertyChanged;
+            if (e.NewItems != null)
+                foreach (var it in e.NewItems)
+                    if (it is INotifyPropertyChanged np) np.PropertyChanged += OnTrackedItemPropertyChanged;
+            MarkDirty();
+        }
+
+        private void OnTrackedItemPropertyChanged(object? sender, PropertyChangedEventArgs e) => MarkDirty();
+
+        private void OnDirtyCellEditEnding(object? sender, DataGridCellEditEndingEventArgs e) => MarkDirty();
+
+        /// <summary>편집으로 인한 변경 표시 (HeadlessMode/로딩 중에는 무시되거나 호출부에서 해제)</summary>
+        public void MarkDirty()
+        {
+            if (_suppressDirty || _isDirty) return;
+            _isDirty = true;
+            UpdateProfilePath();
+        }
+
+        private void ClearDirty()
+        {
+            _isDirty = false;
+            UpdateProfilePath();
+        }
+
+        /// <summary>덱/프로필 전환·창 닫기 전 "저장/버리기/취소" 확인. HeadlessMode 면 확인 없이 통과.</summary>
+        private bool ConfirmUnsavedBeforeSwitch(string actionLabel)
+        {
+            if (!_isDirty) return true;
+            if (HeadlessMode) return true;
+            var r = MessageBox.Show(
+                "저장하지 않은 규칙 변경 사항이 있습니다." + Environment.NewLine +
+                actionLabel + " 하기 전에 저장할까요?" + Environment.NewLine + Environment.NewLine +
+                "예 = 저장 후 진행 / 아니요 = 저장하지 않고 진행 / 취소 = 작업 취소",
+                "미저장 변경", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+            if (r == MessageBoxResult.Cancel) return false;
+            if (r == MessageBoxResult.No) return true;
+            try { CommitGrids(); } catch { }
+            if (SaveProfileObject(CurrentProfile(), out var err)) return true;
+            if (!HeadlessMode) MessageBox.Show("저장 실패: " + err, "규칙 저장", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+
+        /// <summary>프로필을 .tmp → 기존 파일 .bak-시각(최근 10개) → 원자적 교체로 저장한다.</summary>
+        private bool SaveProfileObject(AiProfile p, out string error)
+        {
+            error = "";
             try
             {
-                var p = CurrentProfile();
                 var path = ProfilePath;
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllText(path, JsonSerializer.Serialize(p, WindBotProject.JsonOpts));
-                Status("규칙 저장: " + path);
-                MessageBox.Show("저장했습니다." + Environment.NewLine + path, "규칙 저장");
+                if (string.IsNullOrEmpty(path)) { error = "프로필 경로가 없습니다"; return false; }
+                WriteProfileAtomicWithBackup(path, JsonSerializer.Serialize(p, WindBotProject.JsonOpts));
+                ClearDirty();
+                return true;
             }
-            catch (Exception ex) { MessageBox.Show("저장 실패: " + ex.Message, "오류"); }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static void WriteProfileAtomicWithBackup(string path, string json)
+        {
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, json, ProfileUtf8NoBom);
+            if (File.Exists(path))
+            {
+                var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                var bak = path + ".bak-" + stamp;
+                if (File.Exists(bak)) bak = path + ".bak-" + stamp + "-" + DateTime.Now.Millisecond.ToString("000");
+                File.Copy(path, bak, true);
+                RotateProfileBackups(path, ProfileBackupKeep);
+                try
+                {
+                    File.Replace(tmp, path, null);
+                }
+                catch
+                {
+                    // 일부 파일시스템은 Replace 미지원 — 임시파일 내용으로 교체 후 정리
+                    File.Copy(tmp, path, true);
+                    try { File.Delete(tmp); } catch { }
+                }
+            }
+            else
+            {
+                File.Move(tmp, path);
+            }
+        }
+
+        private static void RotateProfileBackups(string path, int keep)
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(path);
+                if (string.IsNullOrEmpty(dir)) return;
+                var files = Directory.GetFiles(dir, Path.GetFileName(path) + ".bak-*");
+                if (files.Length <= keep) return;
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                for (var i = 0; i < files.Length - keep; i++)
+                {
+                    try { File.Delete(files[i]); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            if (!HeadlessMode && _isDirty && _project != null)
+            {
+                try { CommitGrids(); } catch { }
+                if (!ConfirmUnsavedBeforeSwitch("창 닫기"))
+                {
+                    e.Cancel = true;
+                    return;
+                }
+            }
+            base.OnClosing(e);
+        }
+
+        protected override void OnPreviewKeyDown(KeyEventArgs e)
+        {
+            if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                OnSaveShortcut();
+                return;
+            }
+            base.OnPreviewKeyDown(e);
+        }
+
+        private void OnSaveShortcut()
+        {
+            if (_project == null) { Status("EDOPro 폴더를 먼저 여세요."); return; }
+            try { CommitGrids(); } catch { }
+            if (!SaveProfileObject(CurrentProfile(), out var err))
+            {
+                Status("규칙 저장 실패: " + err);
+                return;
+            }
+            Status("규칙 저장(Ctrl+S): " + ProfilePath);
         }
 
         private void OnLoadProfile(object sender, RoutedEventArgs e)
@@ -547,12 +803,14 @@ namespace WindBotAIEditor
                            (string.IsNullOrWhiteSpace(p.Engine) ? "" : "  ·  엔진 " + p.Engine);
                 var dlgMode = new ImportModeWindow(info) { Owner = this };
                 if (dlgMode.ShowDialog() != true) { Status("다른 JSON 불러오기 취소"); return; }
+                if (!ConfirmUnsavedBeforeSwitch("다른 JSON 적용")) { Status("다른 JSON 불러오기 취소"); return; }
 
                 if (dlgMode.Mode == ImportModeWindow.ImportMode.Merge)
                 {
                     if (_profile == null) { Status("먼저 [규칙 불러오기] 로 현재 프로필을 준비하세요"); return; }
                     var counts = ProfileMerger.MergeInto(_profile, p);
                     ApplyProfile(_profile);   // 병합 결과를 화면에 반영
+                    MarkDirty();
                     UpdateRuleSummary();
                     Status("다른 JSON 추가(병합): " + counts.Summary + " · 전역 설정 유지 · [규칙 저장] 으로 반영");
                     return;
@@ -567,6 +825,7 @@ namespace WindBotAIEditor
                 }
 
                 ApplyProfile(p);
+                MarkDirty();
                 UpdateRuleSummary();
 
                 var counts2 = "행동 " + _actions.Count + " / 선택 " + _choices.Count + " / 금지 " + _forbids.Count +
@@ -632,6 +891,18 @@ namespace WindBotAIEditor
                 return;
             }
 
+            // P1-1 / P1-1(UI): 빌드 **전에** 원자적·백업 저장을 먼저 수행해 build.json 스탬프가 새 규칙 파일을 해시하도록 한다.
+            // 저장 실패는 예외를 삼키지 않고 경고 표시 후 빌드를 중단한다.
+            if (!SaveProfileObject(p, out var saveErr))
+            {
+                var saveMsg = "[저장 실패] 빌드 전에 규칙을 저장하지 못했습니다 — 빌드를 중단했습니다: " + saveErr;
+                TxtBuildLog.Text = saveMsg;
+                Status("규칙 저장 실패 — 빌드를 중단했습니다");
+                if (!HeadlessMode)
+                    MessageBox.Show(saveMsg, "규칙 저장 실패", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
             var res = PluginBuilder.BuildFromSource(_project, RuleCodeGen.ClassName(p.Engine), source);
 
             var note = "";
@@ -646,13 +917,7 @@ namespace WindBotAIEditor
 
             if (res.Ok)
             {
-                try
-                {
-                    var path = ProfilePath;
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    File.WriteAllText(path, JsonSerializer.Serialize(p, WindBotProject.JsonOpts));
-                }
-                catch { }
+                // 규칙 파일은 빌드 직전(SaveProfileObject)에 이미 원자적으로 저장되었다.
                 Status("엔진 빌드 성공: " + Path.GetFileName(res.OutputPath) + "  (WindBot 재시작 필요)");
                 UpdateProfilePath();
             }
@@ -828,6 +1093,7 @@ namespace WindBotAIEditor
                 CardDatabase.Instance.InvalidateAliases();
 
                 RefreshAfterPreReleaseConvert();
+                ClearDirty();
                 UpdateRuleSummary();
                 UpdatePreReleaseWarning();
 
@@ -947,6 +1213,7 @@ namespace WindBotAIEditor
             var w = new ChoiceFiltersWindow(rule) { Owner = this };
             w.ShowDialog();
             rule.NotifyFilters();
+            MarkDirty();
         }
 
         // ---- 선택 규칙의 조건 (B-6) ----
@@ -1828,42 +2095,62 @@ namespace WindBotAIEditor
         }
 
         /// <summary>
-        /// 추출한 단계를 <b>현재 선택된 트랙</b>의 루트로 넣는다 (B-5).
-        /// 그 트랙의 루트를 모두 지우고 Name="리플레이"/IsDefault=true 인 1벌로 교체한다.
+        /// 추출한 단계를 **선공/후공 트랙에 자동 분배**한다 (P0-1).
+        /// 리플레이에 한쪽 트랙만 있으면 그 트랙에만, 양쪽 다 있으면 두 트랙을 각각 교체한다.
+        /// 적용 대상 트랙의 기존 루트는 모두 지우고 Name="리플레이"/IsDefault=true 인 1벌로 교체한다.
         /// </summary>
         private void ApplyReplayRoutes(List<RouteStep> first, List<RouteStep> second)
         {
             CommitGrids();
             SelectRouteOption(null);
 
-            var steps = _routeSecondTrack ? second : first;
-            if (steps == null || steps.Count == 0)
+            var hasFirst = first != null && first.Count > 0;
+            var hasSecond = second != null && second.Count > 0;
+            if (!hasFirst && !hasSecond)
             {
-                MessageBox.Show("이 리플레이에는 " + TrackName + " 전개의 행동이 없습니다." + Environment.NewLine +
-                                "트랙 토글로 다른 쪽을 선택하거나 다른 리플레이를 사용하세요.",
+                MessageBox.Show("이 리플레이에는 선공/후공 어느 트랙에도 전개의 행동이 없습니다." + Environment.NewLine +
+                                "다른 리플레이를 사용하세요.",
                     "리플레이 가져오기", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
-            var sets = ActiveRouteSets;
-            if (sets.Count > 0 &&
-                MessageBox.Show("현재 [" + TrackName + " 전개] 루트 " + sets.Count + "벌을 모두 지우고," + Environment.NewLine +
-                                "리플레이 결과 1벌(Name=\"리플레이\", 기본)로 교체합니다." + Environment.NewLine + Environment.NewLine +
-                                "계속할까요?", "리플레이 가져오기",
+            var targets = new List<(bool secondTrack, List<RouteStep> steps)>();
+            if (hasFirst) targets.Add((false, first!));
+            if (hasSecond) targets.Add((true, second!));
+
+            var parts = new List<string>();
+            var existingTotal = 0;
+            foreach (var t in targets)
+            {
+                var count = (t.secondTrack ? _routesSecond : _routes).Count;
+                existingTotal += count;
+                parts.Add((t.secondTrack ? "후공" : "선공") + " " + t.steps.Count + "단계 (기존 " + count + "벌 교체)");
+            }
+
+            if (existingTotal > 0 &&
+                MessageBox.Show("리플레이 결과를 다음 트랙에 적용합니다:" + Environment.NewLine +
+                                string.Join(Environment.NewLine, parts) + Environment.NewLine + Environment.NewLine +
+                                "적용 대상 트랙의 기존 루트를 모두 지우고 리플레이 결과 1벌(Name=\"리플레이\", 기본)로 교체합니다." +
+                                Environment.NewLine + Environment.NewLine + "계속할까요?", "리플레이 가져오기",
                                 MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
                 return;
 
             _selectedRouteSet = null;
-            sets.Clear();
+            foreach (var t in targets)
+            {
+                var sets = t.secondTrack ? _routesSecond : _routes;
+                sets.Clear();
+                var set = new RouteSet { Name = "리플레이", IsDefault = true };
+                foreach (var s in t.steps) set.Steps.Add(s);
+                sets.Add(set);
+            }
 
-            var set = new RouteSet { Name = "리플레이", IsDefault = true };
-            foreach (var s in steps) set.Steps.Add(s);
-            sets.Add(set);
-
+            _selectedRouteSet = null;
             RenumberRoute();
             UpdateRouteTrackUi();
             SelectRouteOption(null);
-            Status("리플레이 적용 — " + TrackName + " 전개 루트를 '리플레이' 1벌(" + set.Steps.Count + "단계)로 교체");
+            MarkDirty();
+            Status("리플레이 적용 — " + string.Join(" / ", parts));
         }
 
         private void RenumberRoute()
@@ -1940,10 +2227,13 @@ namespace WindBotAIEditor
         {
             try
             {
-                var p = JsonSerializer.Deserialize<AiProfile>(File.ReadAllText(path), WindBotProject.JsonOpts);
+                var text = File.ReadAllText(path);
+                if (!ProfileJsonGuard.IsEditorProfile(text, out _)) return false;
+                var p = JsonSerializer.Deserialize<AiProfile>(text, WindBotProject.JsonOpts);
                 if (p == null) return false;
                 RuleMigration.Normalize(p);
                 ApplyProfile(p);
+                ClearDirty();
                 UpdateRuleSummary();
                 return true;
             }
@@ -3350,11 +3640,12 @@ namespace WindBotAIEditor
             if (!noLogOk) problems.Add("B-21: debugEffectLog OFF 인데 옵션 로그가 생성되거나 기존 생성 코드가 달라짐");
 
             // 6) 규칙이 없어 base 로 위임하는 경우도 1회 기록 (debugEffectLog ON + 선택 규칙 0개)
+            // 2026-12-22 (P0-3): 현재 코드젠은 base 결과를 int b 로 받아 허용 범위(0 이상)로 보정한다.
             prof.Choices.Clear();
             prof.DebugEffectLog = true;
             var srcBaseLog = RuleCodeGen.Generate(prof);
             var baseLogOk = srcBaseLog.IndexOf("public override int OnSelectOption(IList<long> options)", StringComparison.Ordinal) >= 0
-                            && srcBaseLog.IndexOf("idx = base.OnSelectOption(options);", StringComparison.Ordinal) >= 0
+                            && srcBaseLog.IndexOf("int b = base.OnSelectOption(options);", StringComparison.Ordinal) >= 0
                             && srcBaseLog.IndexOf("[AI-EDITOR] option card=", StringComparison.Ordinal) >= 0;
             if (!baseLogOk) problems.Add("B-21: 선택 규칙이 없을 때 base 위임 경로가 로그되지 않음");
 
@@ -3641,8 +3932,22 @@ namespace WindBotAIEditor
         private void OnDeckSelected(object sender, SelectionChangedEventArgs e)
         {
             if (_project == null || ListDecks.SelectedItem is not string file) return;
+            if (_deckChangeBusy) return;
+
+            // P0-2: 미저장 규칙 편집이 있으면 덱 전환 전에 저장/버리기/취소를 묻는다.
+            if (!ConfirmUnsavedBeforeSwitch("다른 덱으로 전환"))
+            {
+                _deckChangeBusy = true;
+                try { ListDecks.SelectedItem = _lastDeckFile; }
+                finally { _deckChangeBusy = false; }
+                return;
+            }
+
+            _deckChangeBusy = true;
+            _skipDirtyPromptOnce = true;
             try
             {
+                _lastDeckFile = file;
                 var name = file.EndsWith(".ydk", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file;
                 TxtDeck.Text = _project.ReadDeck(name);
                 var (m, x, s) = WindBotProject.CountDeck(TxtDeck.Text);
@@ -3655,6 +3960,11 @@ namespace WindBotAIEditor
                 UpdatePreReleaseWarning();      // B-24
             }
             catch (Exception ex) { Status("덱 읽기 실패: " + ex.Message); }
+            finally
+            {
+                _skipDirtyPromptOnce = false;
+                _deckChangeBusy = false;
+            }
         }
 
         private void OnDeckTextChanged(object sender, TextChangedEventArgs e)
