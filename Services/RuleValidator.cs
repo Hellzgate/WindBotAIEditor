@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using WindBotAIEditor.Models;
 
 namespace WindBotAIEditor.Services
@@ -64,7 +65,7 @@ namespace WindBotAIEditor.Services
         // ---------------------------------------------------------------- 공개 API
 
         /// <summary>프로필(이미 역직렬화된 모델)을 정적 검증한다.</summary>
-        public static ValidationReport Validate(AiProfile? profile)
+        public static ValidationReport Validate(AiProfile? profile, BuildTarget target = BuildTarget.Legacy)
         {
             var report = new ValidationReport();
             if (profile == null)
@@ -105,11 +106,14 @@ namespace WindBotAIEditor.Services
             ValidateTriggers(report, triggers, opps);
             ValidateRoutes(report, routes, "routes");
             ValidateRoutes(report, routesSecond, "routesSecond");
+            // R10 Phase 2: iceygo desc 변환 사전 경고 (rules.json 은 raw64 무손실 유지 — 코드젠 방출 시에만 변환)
+            ValidateDescCollisions(report, actions, choices, forbids);
+            ValidateRawDescLiterals(report, profile, actions, target);
             return report;
         }
 
         /// <summary>JSON 문자열을 ProfileJsonGuard 로 확인한 뒤 검증한다. 형식 오류면 parseError 에 이유를 담고 null 을 반환.</summary>
-        public static ValidationReport? ValidateJson(string json, out string parseError, string file = "")
+        public static ValidationReport? ValidateJson(string json, out string parseError, string file = "", BuildTarget target = BuildTarget.Legacy)
         {
             if (!ProfileJsonGuard.IsEditorProfile(json, out parseError)) return null;
             AiProfile? p;
@@ -127,7 +131,7 @@ namespace WindBotAIEditor.Services
             var rawSchema = p.SchemaVersion;
             try { RuleMigration.Normalize(p); } catch { /* 검증기는 마이그레이션 실패도 계속 본다 */ }
             p.SchemaVersion = rawSchema;   // 원본 스키마 버전을 그대로 검사(마이그레이션이 13 으로 올리기 전 값)
-            var report = Validate(p);
+            var report = Validate(p, target);
             report.File = file;
             return report;
         }
@@ -256,6 +260,7 @@ namespace WindBotAIEditor.Services
                 if (a.EffectDesc >= 0 && a.Card > 0 && (a.EffectDesc >> 20) != a.Card)
                     Add(r, "warn", "VAL303", "actions", i, rid,
                         "effectDesc " + a.EffectDesc + " 의 상위 카드ID(" + (a.EffectDesc >> 20) + ")가 card(" + a.Card + ")와 다릅니다");
+                if (a.EffectDesc >= 0) CheckDescConversion(r, "actions", i, rid, a.EffectDesc, "effectDesc");
 
                 CheckConditions(r, a.Conditions, "actions", i, rid, "행동");
 
@@ -336,6 +341,17 @@ namespace WindBotAIEditor.Services
                         if (c.WhenCard > 0 && hi != c.WhenCard)
                             Add(r, "warn", "VAL208", "choices", i, rid,
                                 "optionDesc 상위 카드ID(" + hi + ")가 whenCard(" + c.WhenCard + ")와 다릅니다");
+                        // R10 Phase 2 (VAL215): iceygo OnSelectOption 은 NormalizeOptionDesc(ConvertDesc64(raw)) 로 치환된다
+                        if (c.OptionDesc > 0)
+                        {
+                            var conv = IceygoDesc.ConvertDesc64(c.OptionDesc);
+                            var norm = IceygoDesc.NormalizeOptionDesc(conv);
+                            if (norm != conv)
+                                Add(r, "info", "VAL215", "choices", i, rid,
+                                    "optionDesc " + c.OptionDesc + " → ConvertDesc64=" + conv + " → NormalizeOptionDesc=" + norm +
+                                    " — iceygo(--target iceygo)는 이 치환된 값으로 옵션을 비교합니다(legacy 는 raw64 그대로)");
+                            CheckDescConversion(r, "choices", i, rid, c.OptionDesc, "optionDesc");
+                        }
                     }
 
                     // 동일 SelectOption 규칙 중복 (조건이 둘 다 비어 있을 때만 확실한 중복으로 본다)
@@ -424,6 +440,7 @@ namespace WindBotAIEditor.Services
                 if (string.Equals(f.Action, "SummonSetTheme", StringComparison.Ordinal) && f.ThemeCode == 0)
                     Add(r, "warn", "VAL405", "forbids", i, rid,
                         "SummonSetTheme 금지의 themeCode 가 0 입니다 — 규칙이 무시됩니다(테마 setcode 필요)");
+                if (f.EffectDesc >= 0) CheckDescConversion(r, "forbids", i, rid, f.EffectDesc, "effectDesc");
 
                 CheckConditions(r, f.Conditions, "forbids", i, rid, "금지");
 
@@ -503,6 +520,80 @@ namespace WindBotAIEditor.Services
             }
             if (defaults > 1)
                 Add(r, "warn", "VAL505", section, -1, "", "기본 루트(★ default)가 " + defaults + "개입니다 — 트랙당 1개만 기본이어야 합니다");
+        }
+
+        // ---------------------------------------------------------------- R10 Phase 2: iceygo desc 사전 검사
+
+        /// <summary>VAL316: sid(하위 20비트) &gt;= 16 절삭 또는 int32 오버플로 — iceygo ConvertDesc64 에서 값이 달라진다.</summary>
+        private static void CheckDescConversion(ValidationReport r, string section, int index, string ruleId, long raw, string field)
+        {
+            if (raw < 0) return;
+            if (IceygoDesc.HasSidTruncation(raw))
+            {
+                var sid = raw & 0xFFFFF;
+                var conv = IceygoDesc.HasInt32Overflow(raw) ? "(int32 오버플로)" : IceygoDesc.ConvertDesc64(raw).ToString();
+                Add(r, "warn", "VAL316", section, index, ruleId,
+                    field + " " + raw + " 의 sid=" + sid + " 가 16 이상 — iceygo ConvertDesc64 시 하위 4비트만 남아 절삭됩니다 (변환값=" + conv + ")");
+            }
+            else if (IceygoDesc.HasInt32Overflow(raw))
+            {
+                Add(r, "warn", "VAL316", section, index, ruleId,
+                    field + " " + raw + " 는 iceygo ConvertDesc64(int32) 오버플로입니다 (code=" + (raw >> 20) + ")");
+            }
+        }
+
+        /// <summary>VAL317: 같은 프로필 안에서 서로 다른 raw desc 가 동일한 int32 로 충돌(iceygo 타깃에서 규칙 충돌).</summary>
+        private static void ValidateDescCollisions(ValidationReport r, List<ActionRule> actions, List<ChoiceRule> choices, List<ForbidRule> forbids)
+        {
+            var entries = new List<(string Section, int Index, string RuleId, long Raw, int Conv)>();
+            for (var i = 0; i < actions.Count; i++)
+            {
+                var a = actions[i];
+                if (a == null || a.EffectDesc < 0 || IceygoDesc.HasInt32Overflow(a.EffectDesc)) continue;
+                entries.Add(("actions", i, RuleLabel(a, i), a.EffectDesc, IceygoDesc.ConvertDesc64(a.EffectDesc)));
+            }
+            for (var i = 0; i < forbids.Count; i++)
+            {
+                var f = forbids[i];
+                if (f == null || f.EffectDesc < 0 || IceygoDesc.HasInt32Overflow(f.EffectDesc)) continue;
+                entries.Add(("forbids", i, RuleLabel(f, i), f.EffectDesc, IceygoDesc.ConvertDesc64(f.EffectDesc)));
+            }
+            for (var i = 0; i < choices.Count; i++)
+            {
+                var c = choices[i];
+                if (c == null || c.OptionDesc <= 0 || IceygoDesc.HasInt32Overflow(c.OptionDesc)) continue;
+                entries.Add(("choices", i, RuleLabel(c, i), c.OptionDesc, IceygoDesc.ConvertDesc64(c.OptionDesc)));
+            }
+            foreach (var g in entries.GroupBy(e => e.Conv).Where(g => g.Select(e => e.Raw).Distinct().Count() > 1))
+            {
+                var raws = string.Join(", ", g.Select(e => e.Raw).Distinct().OrderBy(x => x));
+                var first = g.First();
+                Add(r, "warn", "VAL317", first.Section, first.Index, first.RuleId,
+                    "서로 다른 raw desc [" + raws + "] 가 iceygo ConvertDesc64 에서 동일한 int32 " + g.Key + " 로 충돌합니다");
+            }
+        }
+
+        /// <summary>VAL318: --target iceygo 사전 점검 — rawBody/rawMembers 안 10자리 이상 리터럴(코드젠이 결정론적으로 변환/경고).</summary>
+        private static void ValidateRawDescLiterals(ValidationReport r, AiProfile profile, List<ActionRule> actions, BuildTarget target)
+        {
+            if (target != BuildTarget.Iceygo) return;
+            var rx = new Regex(@"(?<![\w.])\d{10,}L?(?![\w.])", RegexOptions.Compiled);
+            for (var i = 0; i < actions.Count; i++)
+            {
+                var a = actions[i];
+                if (a == null || string.IsNullOrWhiteSpace(a.RawBody)) continue;
+                var hits = rx.Matches(a.RawBody!);
+                if (hits.Count > 0)
+                    Add(r, "warn", "VAL318", "actions", i, RuleLabel(a, i),
+                        "rawBody 안 10자리 이상 리터럴 " + hits.Count + "건 (" + hits[0].Value + ") — --target iceygo 코드젠이 보수적으로 변환하고 잔존 시 경고합니다");
+            }
+            if (!string.IsNullOrWhiteSpace(profile.RawMembers))
+            {
+                var hits = rx.Matches(profile.RawMembers!);
+                if (hits.Count > 0)
+                    Add(r, "warn", "VAL318", "profile", -1, "",
+                        "rawMembers 안 10자리 이상 리터럴 " + hits.Count + "건 (" + hits[0].Value + ") — --target iceygo 코드젠이 보수적으로 변환하고 잔존 시 경고합니다");
+            }
         }
 
         // ---------------------------------------------------------------- signatures

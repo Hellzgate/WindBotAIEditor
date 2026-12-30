@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using WindBotAIEditor.Models;
 
 namespace WindBotAIEditor.Services
@@ -90,9 +91,16 @@ namespace WindBotAIEditor.Services
 
         public static string Generate(AiProfile p)
         {
+            // R10 Phase 2: 기존 호출부(UI/uicheck 등)는 기본 legacy 타깃 그대로 — 100% 무회귀.
+            return Generate(p, BuildTarget.Legacy);
+        }
+
+        /// <summary>R10 Phase 2: 타깃별 코드 생성. legacy 는 기존과 바이트 동일, iceygo 는 int32 desc·시그니처 분기.</summary>
+        public static string Generate(AiProfile p, BuildTarget target)
+        {
             // P2-1: 정적 가변 상태(_aliasesOn/_aliasMemo/Warnings)를 호출별 인스턴스 컨텍스트로 분리.
             //   public static API 와 Warnings 속성은 호환 유지한다 (마지막 Generate 결과를 복사).
-            var ctx = new GeneratorContext(p != null && p.SameNameAliases);
+            var ctx = new GeneratorContext(p != null && p.SameNameAliases, target);
             var prev = _generatorContext;
             _generatorContext = ctx;
             try
@@ -308,7 +316,8 @@ namespace WindBotAIEditor.Services
             if (!string.IsNullOrWhiteSpace(p.RawMembers))
             {
                 sb.AppendLine("        // ---- 포팅 원본 멤버 (" + (string.IsNullOrWhiteSpace(p.ScaffoldSource) ? "scaffold" : System.IO.Path.GetFileName(p.ScaffoldSource)) + ") ----");
-                foreach (var ln in p.RawMembers.Replace("\r\n", "\n").Split('\n'))
+                var rawMembers = AdaptRawCodeForIceygo(p.RawMembers, ctx);
+                foreach (var ln in rawMembers.Replace("\r\n", "\n").Split('\n'))
                     sb.AppendLine("        " + ln.TrimEnd());
                 sb.AppendLine();
             }
@@ -765,7 +774,7 @@ namespace WindBotAIEditor.Services
                     sb.AppendLine();
                 }
                 sb.AppendLine("        // ---- 존 지정 (소환 존 / 마함 열 회피) ----");
-                sb.AppendLine("        public override int OnSelectPlace(long cardId, int player, CardLocation location, int available)");
+                sb.AppendLine("        public override int OnSelectPlace(" + (ctx.IsIceygo ? "int" : "long") + " cardId, int player, CardLocation location, int available)");
                 sb.AppendLine("        {");
                 if (!p.CompatBase && placeRules.Count > 0)
                 {
@@ -1043,7 +1052,10 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("                if (chosen != null) return AI.Attack(chosen, target);");
                 sb.AppendLine("            }");
                 sb.AppendLine("            // 이길 수 있는 상대가 하나도 없다 → 공격하지 않는다");
-                sb.AppendLine("            if (Battle != null && Battle.CanMainPhaseTwo) return new BattlePhaseAction(BattlePhaseAction.BattleAction.ToMainPhaseTwo);");
+                if (ctx.IsIceygo)
+                    sb.AppendLine("            if (_CanMainPhaseTwo()) return new BattlePhaseAction(BattlePhaseAction.BattleAction.ToMainPhaseTwo);");
+                else
+                    sb.AppendLine("            if (Battle != null && Battle.CanMainPhaseTwo) return new BattlePhaseAction(BattlePhaseAction.BattleAction.ToMainPhaseTwo);");
                 sb.AppendLine("            return new BattlePhaseAction(BattlePhaseAction.BattleAction.ToEndPhase);");
                 sb.AppendLine("        }");
                 sb.AppendLine();
@@ -1304,7 +1316,8 @@ namespace WindBotAIEditor.Services
 
             foreach (var cb in callbacks)
             {
-                if (!CallbackSig.TryGetValue(cb, out var sig)) continue;
+                if (!CallbackSig.TryGetValue(cb, out var legacySig)) continue;
+                var sig = ctx.IsIceygo && IceygoCallbackSig.TryGetValue(cb, out var iceSig) ? iceSig : legacySig;
                 var rulesForCb = listChoices.Where(c => EffectiveCallback(c.On) == cb).ToList();
 
                 bool isSelectCard = cb == "SelectCard";
@@ -1353,7 +1366,7 @@ namespace WindBotAIEditor.Services
                     if (needProtectFilter)
                     {
                         if (cb == "SelectSum")
-                            sb.AppendLine("            if (mode) allowedCards = FilterExtraRelease(allowedCards, min);   // B-16: 제물(릴리스) 후보에서 엑스트라 덱 몬스터 제외");
+                            sb.AppendLine("            if (" + (ctx.IsIceygo ? "exactEqual" : "mode") + ") allowedCards = FilterExtraRelease(allowedCards, min);   // B-16: 제물(릴리스) 후보에서 엑스트라 덱 몬스터 제외");
                         else if (cb == "SelectCard")
                             sb.AppendLine("            if (hint == HintMsg.Release) allowedCards = FilterExtraRelease(allowedCards, min);   // B-16: 릴리스 후보에서 엑스트라 덱 몬스터 제외");
                         else
@@ -1418,7 +1431,7 @@ namespace WindBotAIEditor.Services
                 // B-25: whenHint — 같은 콜백이 여러 번 뜰 때 힌트로 구분 (0 = 무관)
                 //   MSG_SELECT_UNSELECT_CARD(공개/다중 선택)는 항상 max = 1 로 오므로 힌트가 유일한 구분자다.
                 Func<ChoiceRule, string> hintCond = (ChoiceRule r) =>
-                    (r.WhenHint > 0 && sig.HintExpr.Length > 0) ? $"(hint == {r.WhenHint})" : "";
+                    (r.WhenHint > 0 && sig.HintExpr.Length > 0) ? $"(hint == {HintLiteral(r.WhenHint)})" : "";
 
                 // B-6: 규칙을 우선순위 순서대로 검사한다.
                 //   when카드가 있는 규칙 → 그 카드가 주체일 때만, 조건(conditions)도 모두 만족해야 적용.
@@ -1617,7 +1630,7 @@ namespace WindBotAIEditor.Services
             if (!p.CompatBase && yesNoRules.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine("        public override bool OnSelectYesNo(long desc)");
+                sb.AppendLine("        public override bool OnSelectYesNo(" + (ctx.IsIceygo ? "int" : "long") + " desc)");
                 sb.AppendLine("        {");
                 bool done = false;
                 foreach (var r in yesNoRules)
@@ -1641,7 +1654,7 @@ namespace WindBotAIEditor.Services
             if (!p.CompatBase && (optionRules.Count > 0 || dbgOption))
             {
                 sb.AppendLine();
-                sb.AppendLine("        public override int OnSelectOption(IList<long> options)");
+                sb.AppendLine("        public override int OnSelectOption(IList<" + (ctx.IsIceygo ? "int" : "long") + "> options)");
                 sb.AppendLine("        {");
                 if (dbgOption) sb.AppendLine("            int idx = -1;");
                 bool done = false;
@@ -1653,7 +1666,7 @@ namespace WindBotAIEditor.Services
                         parts.Add(WhenCardExpr(r.WhenCard));   // B-33: Card/ActivatingCard/체인 링크 모두 확인
                     var gate = ChoiceGate(r);
                     if (gate != null) parts.Add(gate);
-                    if (r.OptionDesc > 0) parts.Add("options.Contains(" + LongLiteral(r.OptionDesc) + ")");
+                    if (r.OptionDesc > 0) parts.Add("options.Contains(" + OptionDescLiteral(r.OptionDesc) + ")");
                     var idx = Math.Max(0, r.OptionIndex);
                     // 2026-12-03 (rev2): optionDesc 는 **게이트**(이 옵션 목록이 맞는가)이고,
                     //   실제 선택은 optionIndex(0부터) 다.
@@ -1744,7 +1757,7 @@ namespace WindBotAIEditor.Services
                 {
                     sb.AppendLine();
                     sb.AppendLine("        // ---- 선택 규칙: 존 선택 ----");
-                    sb.AppendLine("        public override int OnSelectPlace(long cardId, int player, CardLocation location, int available)");
+                    sb.AppendLine("        public override int OnSelectPlace(" + (ctx.IsIceygo ? "int" : "long") + " cardId, int player, CardLocation location, int available)");
                     sb.AppendLine("        {");
                     sb.AppendLine("            int ruleZone = SelectZoneByRule(cardId, player, location, available);");
                     sb.AppendLine("            if (ruleZone >= 0) return ruleZone;   // ② 선택 규칙(조건 포함)이 먼저");
@@ -1753,7 +1766,7 @@ namespace WindBotAIEditor.Services
                 }
                 sb.AppendLine();
                 sb.AppendLine("        // ② 존 선택 규칙 — 조건을 순서대로 검사, 모두 불충족이면 -1 (기본 동작)");
-                sb.AppendLine("        private int SelectZoneByRule(long cardId, int player, CardLocation location, int available)");
+                sb.AppendLine("        private int SelectZoneByRule(" + (ctx.IsIceygo ? "int" : "long") + " cardId, int player, CardLocation location, int available)");
                 sb.AppendLine("        {");
                 bool done = false;
                 foreach (var r in placeRules)
@@ -2582,7 +2595,7 @@ namespace WindBotAIEditor.Services
             if (effectBlocks.Count > 0 || needNegateVsImmune || needDestroyVsImmune)
             {
                 sb.AppendLine("        // 특정 효과 발동 금지 (효과번호/턴)");
-                sb.AppendLine("        private bool IsForbiddenEffect(ClientCard card, long desc)");
+                sb.AppendLine("        private bool IsForbiddenEffect(ClientCard card, " + (ctx.IsIceygo ? "int" : "long") + " desc)");
                 sb.AppendLine("        {");
                 sb.AppendLine("            if (card == null) return false;");
                 if (needNegateVsImmune)
@@ -2606,7 +2619,7 @@ namespace WindBotAIEditor.Services
                 foreach (var f in effectBlocks)
                 {
                     var parts = new List<string> { IsCodeOr("card", f.Card) };
-                    if (f.EffectDesc >= 0) parts.Add($"desc == {f.EffectDesc}");
+                    if (f.EffectDesc >= 0) parts.Add($"desc == {DescLiteral(f.EffectDesc)}");
                     parts.Add(TurnExpr(f));
                     // 2026-11-01: 조건 지원 — deny = "조건 충족 시 차단", allow = "조건은 예외(충족하면 허용)"
                     var exc2 = ExceptionExpr(f);
@@ -2618,6 +2631,28 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine();
             }
 
+            // R10 Phase 2: iceygo 전용 무-LINQ 호환 헬퍼 (Battle/Overlays 대체) — legacy 타깃은 0줄(무회귀)
+            if (ctx.IsIceygo)
+            {
+                sb.AppendLine();
+                sb.AppendLine("        // ---- iceygo 호환 헬퍼 (--target iceygo) ----");
+                sb.AppendLine("        private bool _CanMainPhaseTwo()");
+                sb.AppendLine("        {");
+                sb.AppendLine("            // legacy Executor.Battle 이 iceygo 에는 없음 → 같은 값을 가진 Duel.BattlePhase.CanMainPhaseTwo 사용");
+                sb.AppendLine("            return Duel != null && Duel.BattlePhase != null && Duel.BattlePhase.CanMainPhaseTwo;");
+                sb.AppendLine("        }");
+                sb.AppendLine("        private static int _OverlayCount(ClientCard c)");
+                sb.AppendLine("        {");
+                sb.AppendLine("            return c == null ? 0 : c.OverlayCount;");
+                sb.AppendLine("        }");
+                sb.AppendLine("        private static List<int> _OverlayList(ClientCard c)");
+                sb.AppendLine("        {");
+                sb.AppendLine("            List<int> list = new List<int>();");
+                sb.AppendLine("            if (c != null && c.Overlays != null)");
+                sb.AppendLine("                foreach (int id in c.Overlays) list.Add(id);");
+                sb.AppendLine("            return list;");
+                sb.AppendLine("        }");
+            }
             sb.AppendLine("    }");
             sb.AppendLine("}");
             return sb.ToString();
@@ -2637,12 +2672,15 @@ namespace WindBotAIEditor.Services
         private sealed class GeneratorContext
         {
             public readonly bool AliasesOn;
+            public readonly BuildTarget Target;
+            public bool IsIceygo { get { return Target == BuildTarget.Iceygo; } }
             public readonly Dictionary<int, IReadOnlyList<int>> AliasMemo = new Dictionary<int, IReadOnlyList<int>>();
             public readonly List<string> Warnings = new List<string>();
 
-            public GeneratorContext(bool aliasesOn)
+            public GeneratorContext(bool aliasesOn, BuildTarget target = BuildTarget.Legacy)
             {
                 AliasesOn = aliasesOn;
+                Target = target;
             }
 
             /// <summary>카드 ID 의 같은 이름 별칭 목록 (첫 값은 항상 자기 자신). 설정 OFF/이름 없음 → 자기 자신만.</summary>
@@ -2676,6 +2714,21 @@ namespace WindBotAIEditor.Services
 
         /// <summary>Generate 밖(PreviewConditions 등)에서는 별칭 OFF 컨텍스트를 쓴다.</summary>
         private static GeneratorContext Ctx => _generatorContext ?? new GeneratorContext(false);
+
+        // ---- R10 Phase 2: 듀얼 타깃 방출 헬퍼 (legacy 경로는 기존 문자열 그대로) ----
+        private static bool IsIceygo => Ctx.IsIceygo;
+
+        /// <summary>effectDesc/forbid desc 리터럴 — iceygo 는 ConvertDesc64(int32) 만 사용(NormalizeOptionDesc 금지).</summary>
+        private static string DescLiteral(long raw) =>
+            Ctx.IsIceygo ? IceygoDesc.ConvertDesc64(raw).ToString() : raw.ToString();
+
+        /// <summary>OnSelectOption 전용 optionDesc 리터럴 — iceygo 는 NormalizeOptionDesc(ConvertDesc64(raw)).</summary>
+        private static string OptionDescLiteral(long raw) =>
+            Ctx.IsIceygo ? IceygoDesc.ConvertOptionDesc64(raw).ToString() : LongLiteral(raw);
+
+        /// <summary>whenHint 비교 리터럴 — iceygo 는 OnHint(type 1..4) 가 ConvertDesc64 를 거치므로 카드 고유 힌트도 변환.</summary>
+        private static string HintLiteral(long hint) =>
+            (Ctx.IsIceygo && hint >= 0x100000) ? IceygoDesc.ConvertDesc64(hint).ToString() : hint.ToString();
 
         /// <summary>마지막 Generate 에서 수집한 경고 (호환용 public static API).</summary>
         public static List<string> Warnings { get; } = new List<string>();
@@ -2977,7 +3030,7 @@ namespace WindBotAIEditor.Services
                 // 2026-11-01: ③ 금지의 '효과번호' — 발동 금지(IsForbiddenActivate)에서만 의미가 있다.
                 //   같은 카드의 여러 효과 중 하나만 막을 때 쓴다(예: 라피 e1/e2 는 허용, e3 만 조건부 금지).
                 if (name == "IsForbiddenActivate" && f.EffectDesc >= 0)
-                    expr += " && ActivateDescription == " + f.EffectDesc;
+                    expr += " && ActivateDescription == " + DescLiteral(f.EffectDesc);
                 if (withTurn) expr += " && (" + TurnExpr(f) + ")";
                 var exc = ExceptionExpr(f);
                 if (exc != null) expr += IsDeny(f) ? " && (" + exc + ")" : " && !(" + exc + ")";
@@ -4108,6 +4161,25 @@ namespace WindBotAIEditor.Services
             ["CardSorting"] = new Sig { Name = "OnCardSorting", Params = "IList<ClientCard> cards", MaxExpr = "cards.Count", MinExpr = "", BaseArgs = "cards" },
         };
 
+        /// <summary>
+        /// R10 Phase 2: iceygo(WindBot.exe v6) 가상 메서드 시그니처 — Phase 0 실측 기준 8종.
+        /// legacy 와 다른 6종(SelectCard/SelectSum/RitualTribute/YesNo/Option/Place) + 미사용 2종(SynchroMaterial/PendulumSummon).
+        /// OnSelectSum: legacy bool mode == "True for exact equal" / iceygo bool exactEqual = (packet.ReadByte() == 0) → 극성 동일.
+        /// </summary>
+        private static readonly Dictionary<string, Sig> IceygoCallbackSig = new Dictionary<string, Sig>
+        {
+            ["SelectCard"] = new Sig { Name = "OnSelectCard", Params = "IList<ClientCard> cards, int min, int max, int hint, bool cancelable", BaseArgs = "cards, min, max, hint, cancelable", HintExpr = "hint" },
+            ["SelectUnselect"] = new Sig { Name = "OnSelectCard", Params = "IList<ClientCard> cards, int min, int max, int hint, bool cancelable", BaseArgs = "cards, min, max, hint, cancelable", HintExpr = "hint" },
+            ["SelectSum"] = new Sig { Name = "OnSelectSum", Params = "IList<ClientCard> cards, IList<ClientCard> mandatoryCards, int sum, int min, int max, int hint, bool exactEqual", BaseArgs = "cards, mandatoryCards, sum, min, max, hint, exactEqual", HintExpr = "hint" },
+            ["RitualTribute"] = new Sig { Name = "OnSelectRitualTribute", Params = "IList<ClientCard> cards, IList<ClientCard> mandatoryCards, int sum, int min, int max, bool exactEqual", BaseArgs = "cards, mandatoryCards, sum, min, max, exactEqual" },
+            ["FusionMaterial"] = new Sig { Name = "OnSelectFusionMaterial", Params = "IList<ClientCard> cards, int min, int max", BaseArgs = "cards, min, max" },
+            ["SynchroMaterial"] = new Sig { Name = "OnSelectSynchroMaterial", Params = "IList<ClientCard> cards, IList<ClientCard> mandatoryCards, int sum, int min, int max", BaseArgs = "cards, mandatoryCards, sum, min, max" },
+            ["XyzMaterial"] = new Sig { Name = "OnSelectXyzMaterial", Params = "IList<ClientCard> cards, int min, int max", BaseArgs = "cards, min, max" },
+            ["LinkMaterial"] = new Sig { Name = "OnSelectLinkMaterial", Params = "IList<ClientCard> cards, int min, int max", BaseArgs = "cards, min, max" },
+            ["PendulumSummon"] = new Sig { Name = "OnSelectPendulumSummon", Params = "IList<ClientCard> cards, int min, int max", MinExpr = "min", BaseArgs = "cards, min, max" },
+            ["CardSorting"] = new Sig { Name = "OnCardSorting", Params = "IList<ClientCard> cards", MaxExpr = "cards.Count", MinExpr = "", BaseArgs = "cards" },
+        };
+
         /// <summary>한 루트 벌의 단계를 Order 순서로 정렬하고 null 을 제거한다.</summary>
         private static List<RouteStep> RouteSteps(RouteSet set) =>
             set?.Steps == null
@@ -4483,7 +4555,7 @@ namespace WindBotAIEditor.Services
                     if (usable.Count == 0) continue;
                     sb.AppendLine("                    if (step == " + i + ")");
                     sb.AppendLine("                    {");
-                    if (usable.Count > 1)
+                    if (usable.Count > 1 && !IsIceygo)
                     {
                         sb.AppendLine("                        if (Main != null)");
                         sb.AppendLine("                        {");
@@ -4546,42 +4618,50 @@ namespace WindBotAIEditor.Services
             sb.AppendLine();
             sb.AppendLine("        private int " + offeredName + "(int step)");
             sb.AppendLine("        {");
-            sb.AppendLine("            switch (" + setField + ")");
-            sb.AppendLine("            {");
-            for (int si = 0; si < sets.Count; si++)
+            if (IsIceygo)
             {
-                var steps = RouteSteps(sets[si]);
-                if (steps.Count == 0) continue;
-                sb.AppendLine("                case " + si + ":");
-                for (int i = 0; i < steps.Count; i++)
-                {
-                    var opts = OptionsOf(steps[i]);
-                    var calls = new List<string>();
-                    foreach (var o in opts)
-                    {
-                        int tid = RouteTypeId(o.Action);
-                        if (o.Card <= 0 || tid < 0) continue;
-                        calls.Add("RouteOffered(" + o.Card + ", " + tid + ")");
-                    }
-                    if (calls.Count == 0) continue;
-                    sb.AppendLine("                    if (step == " + i + ")");
-                    sb.AppendLine("                    {");
-                    sb.AppendLine("                        int r = -1;");
-                    int xi = 0;
-                    foreach (var c in calls)
-                    {
-                        xi++;
-                        sb.AppendLine("                        int x" + xi + " = " + c + ";");
-                        sb.AppendLine("                        if (x" + xi + " == 1) return 1;");
-                        sb.AppendLine("                        if (x" + xi + " >= 0) r = 0;");
-                    }
-                    sb.AppendLine("                        return r;   // 전부 '아님'이면 0, 하나라도 모름이면 -1");
-                    sb.AppendLine("                    }");
-                }
-                sb.AppendLine("                    break;");
+                // iceygo: Executor.Main 프로퍼티가 없다 → '모름(-1)' 고정 (호출부는 -1 이면 커서를 유지한다)
+                sb.AppendLine("            return -1;   // iceygo: Executor.Main 없음 → 제시 여부 모름");
             }
-            sb.AppendLine("            }");
-            sb.AppendLine("            return 0;   // 단계 없음/끝");
+            else
+            {
+                sb.AppendLine("            switch (" + setField + ")");
+                sb.AppendLine("            {");
+                for (int si = 0; si < sets.Count; si++)
+                {
+                    var steps = RouteSteps(sets[si]);
+                    if (steps.Count == 0) continue;
+                    sb.AppendLine("                case " + si + ":");
+                    for (int i = 0; i < steps.Count; i++)
+                    {
+                        var opts = OptionsOf(steps[i]);
+                        var calls = new List<string>();
+                        foreach (var o in opts)
+                        {
+                            int tid = RouteTypeId(o.Action);
+                            if (o.Card <= 0 || tid < 0) continue;
+                            calls.Add("RouteOffered(" + o.Card + ", " + tid + ")");
+                        }
+                        if (calls.Count == 0) continue;
+                        sb.AppendLine("                    if (step == " + i + ")");
+                        sb.AppendLine("                    {");
+                        sb.AppendLine("                        int r = -1;");
+                        int xi = 0;
+                        foreach (var c in calls)
+                        {
+                            xi++;
+                            sb.AppendLine("                        int x" + xi + " = " + c + ";");
+                            sb.AppendLine("                        if (x" + xi + " == 1) return 1;");
+                            sb.AppendLine("                        if (x" + xi + " >= 0) r = 0;");
+                        }
+                        sb.AppendLine("                        return r;   // 전부 '아님'이면 0, 하나라도 모름이면 -1");
+                        sb.AppendLine("                    }");
+                    }
+                    sb.AppendLine("                    break;");
+                }
+                sb.AppendLine("            }");
+                sb.AppendLine("            return 0;   // 단계 없음/끝");
+            }
             sb.AppendLine("        }");
 
             // ── (5) 단계 → 행동 타입 (1순위 기준, 진단/호환용) ──
@@ -4618,6 +4698,17 @@ namespace WindBotAIEditor.Services
         private static void EmitRouteProbeHelper(StringBuilder sb)
         {
             sb.AppendLine();
+            if (IsIceygo)
+            {
+                // iceygo: Executor.Main 프로퍼티가 없다 → Main 참조를 방출하지 않고 진단 스텁만 남긴다
+                sb.AppendLine("        // 진단: iceygo 에는 Executor.Main 이 없어 제시 목록 진단 불가");
+                sb.AppendLine("        private string RouteProbe(int code)");
+                sb.AppendLine("        {");
+                sb.AppendLine("            return \" main=unavailable\";");
+                sb.AppendLine("        }");
+                sb.AppendLine();
+                return;
+            }
             sb.AppendLine("        // 진단: Main(idle 목록) 접근 여부 + 커서 카드가 제시됐는지. 이번 프롬프트 목록을 최대 12장까지 함께 남긴다.");
             sb.AppendLine("        private string RouteProbe(int code)");
             sb.AppendLine("        {");
@@ -4748,15 +4839,22 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("        // 2026-11-02 (F): 엔진이 이번 idle 프롬프트에 제시한 액션인가? 1=제시됨 / 0=아님 / -1=모름(Main 없음)");
             sb.AppendLine("        private int RouteOffered(int code, int type)");
             sb.AppendLine("        {");
-            sb.AppendLine("            MainPhase m = Main;");
-            sb.AppendLine("            if (m == null) return -1;");
-            sb.AppendLine("            bool hit = RouteInList(m.ActivableCards, code, type == 5);");
-            sb.AppendLine("            if (!hit && (type == 0 || type == 6)) hit = RouteInList(m.SummonableCards, code, true);");
-            sb.AppendLine("            if (!hit && type == 1) hit = RouteInList(m.SpecialSummonableCards, code, true);");
-            sb.AppendLine("            if (!hit && (type == 3 || type == 6)) hit = RouteInList(m.MonsterSetableCards, code, true);");
-            sb.AppendLine("            if (!hit && type == 4) hit = RouteInList(m.SpellSetableCards, code, true);");
-            sb.AppendLine("            if (!hit && type == 2) hit = RouteInList(m.ReposableCards, code, true);");
-            sb.AppendLine("            return hit ? 1 : 0;");
+            if (IsIceygo)
+            {
+                sb.AppendLine("            return -1;   // iceygo: Executor.Main 없음 → 제시 여부 모름");
+            }
+            else
+            {
+                sb.AppendLine("            MainPhase m = Main;");
+                sb.AppendLine("            if (m == null) return -1;");
+                sb.AppendLine("            bool hit = RouteInList(m.ActivableCards, code, type == 5);");
+                sb.AppendLine("            if (!hit && (type == 0 || type == 6)) hit = RouteInList(m.SummonableCards, code, true);");
+                sb.AppendLine("            if (!hit && type == 1) hit = RouteInList(m.SpecialSummonableCards, code, true);");
+                sb.AppendLine("            if (!hit && (type == 3 || type == 6)) hit = RouteInList(m.MonsterSetableCards, code, true);");
+                sb.AppendLine("            if (!hit && type == 4) hit = RouteInList(m.SpellSetableCards, code, true);");
+                sb.AppendLine("            if (!hit && type == 2) hit = RouteInList(m.ReposableCards, code, true);");
+                sb.AppendLine("            return hit ? 1 : 0;");
+            }
             sb.AppendLine("        }");
             sb.AppendLine();
             sb.AppendLine("        private static bool RouteInList(IList<ClientCard> list, int code, bool use)");
@@ -5087,6 +5185,49 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
 
         private static string OneLine(string s) => s.Replace("\r", " ").Replace("\n", " ").Trim();
 
+        /// <summary>
+        /// R10 Phase 2: rawBody/rawMembers 안의 자유 문자열 코드를 iceygo 타깃용으로 결정론적 변환한다.
+        /// <para>legacy 타깃은 원문 그대로(무회귀). iceygo 만 ① raw64 desc 비교 → ConvertDesc64, ② options.Contains(raw64) → NormalizeOptionDesc,
+        /// ③ Battle != null &amp;&amp; Battle.CanMainPhaseTwo → _CanMainPhaseTwo(), ④ x.Overlays.Count / x.Overlays[i] → 무-LINQ 헬퍼.</para>
+        /// </summary>
+        private static string AdaptRawCodeForIceygo(string code, GeneratorContext ctx)
+        {
+            if (!ctx.IsIceygo || string.IsNullOrEmpty(code)) return code;
+
+            // 1) ActivateDescription / desc == <raw64>L? -> ConvertDesc64
+            code = Regex.Replace(code,
+                @"\b(ActivateDescription|desc)\s*(==|!=)\s*(\d{10,})L?\b",
+                m => m.Groups[1].Value + " " + m.Groups[2].Value + " " + IceygoDesc.ConvertDesc64(long.Parse(m.Groups[3].Value)));
+
+            // 2) options.Contains(<raw64>L?) -> NormalizeOptionDesc(ConvertDesc64)
+            code = Regex.Replace(code,
+                @"\boptions\.Contains\(\s*(\d{10,})L?\s*\)",
+                m => "options.Contains(" + IceygoDesc.ConvertOptionDesc64(long.Parse(m.Groups[1].Value)) + ")");
+
+            // 3) Battle != null && Battle.CanMainPhaseTwo -> _CanMainPhaseTwo()
+            code = Regex.Replace(code,
+                @"\bBattle\s*!=\s*null\s*&&\s*Battle\.CanMainPhaseTwo\b",
+                "_CanMainPhaseTwo()");
+
+            // 4) <var>.Overlays.Count / <var>.Overlays[<idx>] -> 무-LINQ 헬퍼 (iceygo Overlays = IEnumerable<int>)
+            code = Regex.Replace(code, @"\b([A-Za-z_]\w*)\.Overlays\.Count\b", "_OverlayCount($1)");
+            code = Regex.Replace(code, @"\b([A-Za-z_]\w*)\.Overlays\[([^\]]+)\]", "_OverlayList($1)[$2]");
+
+            // 5) 잔존 10자리 이상 정수 리터럴 중 int32 범위 초과 또는 L 접미사(= 미변환 raw64)만 경고 기록
+            //    (변환된 int32 desc 는 10자리일 수 있다 — 예: 1226092993 — 오탐 금지)
+            foreach (Match rem in Regex.Matches(code, @"(?<![\w.])\d{10,}L?(?![\w.])"))
+            {
+                var lit = rem.Value;
+                var hasL = lit.EndsWith("L", StringComparison.Ordinal);
+                var num = hasL ? lit.Substring(0, lit.Length - 1) : lit;
+                long parsed;
+                if (hasL || !long.TryParse(num, out parsed) || parsed > int.MaxValue)
+                    ctx.Warnings.Add("ICEYGO_RAW64_REMAINING: " + lit);
+            }
+
+            return code;
+        }
+
         /// <summary>long 리터럴 (int 범위면 접미사 없이 → options.Contains(1607328404) 모양 유지)</summary>
         private static string LongLiteral(long v) =>
             (v >= int.MinValue && v <= int.MaxValue) ? v.ToString() : v + "L";
@@ -5126,7 +5267,10 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
             {
                 var gate = hasCond ? ConditionExpression(a.Conditions) : "";
                 if (hasDesc)
-                    gate = (gate.Length > 0 ? "(ActivateDescription == " + a.EffectDesc + ") && (" + gate + ")" : "ActivateDescription == " + a.EffectDesc);
+                {
+                    var descExpr = "ActivateDescription == " + DescLiteral(a.EffectDesc);
+                    gate = gate.Length > 0 ? "(" + descExpr + ") && (" + gate + ")" : descExpr;
+                }
                 if (needGuard)
                     gate = gate.Length > 0 ? "!IsForbiddenEffect(Card, ActivateDescription) && (" + gate + ")" : "!IsForbiddenEffect(Card, ActivateDescription)";
                 if (needRouteGate)
@@ -5140,7 +5284,8 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
                 sbRaw.Append(", () =>\n{\n");
                 if (gate.Length > 0) sbRaw.Append("    if (!(").Append(gate).Append(")) return false;\n");
                 if (hasOpt) sbRaw.Append("    MarkOptUsed(").Append(optKeyLit).Append(");   // P1-6: OPT 기록\n");
-                foreach (var ln in a.RawBody.Replace("\r\n", "\n").Split('\n'))
+                var rawBody = AdaptRawCodeForIceygo(a.RawBody, Ctx);
+                foreach (var ln in rawBody.Replace("\r\n", "\n").Split('\n'))
                     sbRaw.Append("    ").Append(ln.TrimEnd()).Append('\n');
                 sbRaw.Append("})");
                 return sbRaw.ToString();
@@ -5157,7 +5302,7 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
             if (stopWhenComplete) expr = "!BuildComplete() && (" + expr + ")";
             // B-45: 효과번호(desc) 필터 — Activate 행에서만
             if (string.Equals(a.Type, "Activate", StringComparison.OrdinalIgnoreCase) && a.EffectDesc >= 0)
-                expr = "(ActivateDescription == " + a.EffectDesc + ") && (" + expr + ")";
+                expr = "(ActivateDescription == " + DescLiteral(a.EffectDesc) + ") && (" + expr + ")";
             if (needGuard) expr = "!IsForbiddenEffect(Card, ActivateDescription) && (" + expr + ")";
             // B-73: 루트 순서 강제
             if (needRouteGate) expr = expr == "true" ? routeGateExpr : "(" + expr + ") && " + routeGateExpr;

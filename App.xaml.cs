@@ -152,6 +152,36 @@ public partial class App : Application
         base.OnStartup(e);
     }
 
+    /// <summary>
+    /// R10 Phase 2: 공용 듀얼 타깃 인자 파서 — `--target legacy|iceygo`, `--iceygo-exe <path>`, `--out-dir <dir>`.
+    /// 처리했으면 true (i 를 소비). 알 수 없는 --target 값은 ArgumentException.
+    /// </summary>
+    private static bool TryParseTargetFlag(string[] args, ref int i, ref BuildTarget target, ref string? iceygoExe, ref string? outDir)
+    {
+        var a = args[i];
+        if (string.Equals(a, "--target", StringComparison.OrdinalIgnoreCase))
+        {
+            if (i + 1 >= args.Length) throw new ArgumentException("--target 뒤에 legacy|iceygo 가 필요합니다");
+            var v = args[++i].Trim().ToLowerInvariant();
+            if (v == "legacy") { target = BuildTarget.Legacy; return true; }
+            if (v == "iceygo") { target = BuildTarget.Iceygo; return true; }
+            throw new ArgumentException("Unknown --target value: " + v + " (expected legacy|iceygo)");
+        }
+        if (string.Equals(a, "--iceygo-exe", StringComparison.OrdinalIgnoreCase))
+        {
+            if (i + 1 >= args.Length) throw new ArgumentException("--iceygo-exe 뒤에 경로가 필요합니다");
+            iceygoExe = args[++i];
+            return true;
+        }
+        if (string.Equals(a, "--out-dir", StringComparison.OrdinalIgnoreCase))
+        {
+            if (i + 1 >= args.Length) throw new ArgumentException("--out-dir 뒤에 경로가 필요합니다");
+            outDir = args[++i];
+            return true;
+        }
+        return false;
+    }
+
     /// <summary>CLI 사용법 오류 — stderr 안내 + exit 2.</summary>
     private static int UsageError(string usage)
     {
@@ -221,6 +251,9 @@ public partial class App : Application
         Console.WriteLine("  --shot <폴더|파일.png> [--size 1560x1000] [--profile x.json]  화면 PNG 저장");
         Console.WriteLine();
         Console.WriteLine("[공통]");
+        Console.WriteLine("  --target legacy|iceygo   빌드 대상 런타임 (기본 legacy) — --gen/--check/--build/--validate");
+        Console.WriteLine("  --iceygo-exe <path>      --target iceygo 의 WindBot.exe 직접 참조 경로 (또는 WINDBOT_ICEYGO_EXE)");
+        Console.WriteLine("  --out-dir <dir>          --target iceygo 출력 디렉토리 (기본: <iceygo exe 폴더>\\Executors)");
         Console.WriteLine("  --help, -h       이 도움말");
         Console.WriteLine("  --version, -v    앱 버전/스키마 버전");
         Console.WriteLine();
@@ -956,11 +989,14 @@ public partial class App : Application
         {
             string? pathArg = null, rootArg = null, cdbRootArg = null;
             var allowUnsafe = false;
+            var target = BuildTarget.Legacy;
+            string? iceygoExe = null, outDir = null;
             for (var i = 1; i < args.Length; i++)
             {
                 var a = args[i];
                 if (string.Equals(a, "--allow-android-unsafe", StringComparison.OrdinalIgnoreCase)) { allowUnsafe = true; continue; }
                 if (string.Equals(a, "--cdb-root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { cdbRootArg = args[++i]; continue; }
+                if (TryParseTargetFlag(args, ref i, ref target, ref iceygoExe, ref outDir)) continue;
                 if (a.StartsWith("--", StringComparison.Ordinal))
                 {
                     Console.Error.WriteLine("알 수 없는 --check 옵션: " + a);
@@ -992,12 +1028,13 @@ public partial class App : Application
             Console.WriteLine("CDB " + cdbCount + " aliases=" + CardDatabase.Instance.AliasGroupCount);
 
             var cls = RuleCodeGen.ClassName(p.Engine);
-            var src = RuleCodeGen.Generate(p);
+            var src = RuleCodeGen.Generate(p, target);
             foreach (var w in RuleCodeGen.Warnings) Console.WriteLine("WARN " + w);
             Console.WriteLine("engine=" + p.Engine + " cls=" + cls + " lines=" + src.Split('\n').Length +
                               " actions=" + p.Actions.Count + " choices=" + p.Choices.Count + " forbids=" + p.Forbids.Count);
+            if (target == BuildTarget.Iceygo) Console.WriteLine("target=iceygo");
 
-            var r = CSharp5Verifier.Verify(project, src, cls);
+            var r = CSharp5Verifier.Verify(project, src, cls, target, iceygoExe);
             foreach (var d in r.Items) Console.Error.WriteLine("  " + d);
             var warn = CSharp5Verifier.ScanForbiddenApis(src);
             foreach (var w in warn) Console.WriteLine("  [android] " + w);
@@ -1081,9 +1118,22 @@ public partial class App : Application
     {
         try
         {
-            if (args.Length < 3) return UsageError("--gen <profile.json> <out.cs> [<windbotFolder>]");
-            var profilePath = Path.GetFullPath(args[1]);
-            var outPath = Path.GetFullPath(args[2]);
+            var target = BuildTarget.Legacy;
+            string? iceygoExe = null, outDir = null;
+            var pos = new List<string>();
+            for (var i = 1; i < args.Length; i++)
+            {
+                if (TryParseTargetFlag(args, ref i, ref target, ref iceygoExe, ref outDir)) continue;
+                if (args[i].StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --gen 옵션: " + args[i]);
+                    return 2;
+                }
+                pos.Add(args[i]);
+            }
+            if (pos.Count < 2) return UsageError("--gen <profile.json> <out.cs> [<windbotFolder>] [--target legacy|iceygo]");
+            var profilePath = Path.GetFullPath(pos[0]);
+            var outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(profilePath)) { Console.Error.WriteLine("파일 없음: " + profilePath); return 2; }
             // P1-2: ProfileLoader — 형식 검사 + 역직렬화 + 정규화 통합
             if (!ProfileLoader.Read(profilePath, out var profile, out var guardErr) || profile == null)
@@ -1092,11 +1142,12 @@ public partial class App : Application
                 return 5;
             }
             // B-12: --gen 도 별칭을 해석한다 (EDOPro 경로는 3번째 인자 → 없으면 저장된 설정)
-            var cdb = EnsureCardDatabase(args.Length >= 4 ? Path.GetFullPath(args[3]) : null);
+            var cdb = EnsureCardDatabase(pos.Count >= 3 ? Path.GetFullPath(pos[2]) : null);
             WarnIfNoCdb(cdb);
-            var src = RuleCodeGen.Generate(profile);
+            var src = RuleCodeGen.Generate(profile, target);
             foreach (var w in RuleCodeGen.Warnings) Console.WriteLine("WARN " + w);
             Console.WriteLine("CDB " + cdb + " aliases=" + CardDatabase.Instance.AliasGroupCount);
+            if (target == BuildTarget.Iceygo) Console.WriteLine("target=iceygo");
             var dir = Path.GetDirectoryName(outPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.WriteAllText(outPath, src, new System.Text.UTF8Encoding(false));
@@ -1188,12 +1239,15 @@ public partial class App : Application
             string? profileArg = null, rootArg = null, cdbRootArg = null;
             var skipPreverify = false;
             var allowUnsafe = false;
+            var target = BuildTarget.Legacy;
+            string? iceygoExe = null, outDir = null;
             for (var i = 1; i < args.Length; i++)
             {
                 var a = args[i];
                 if (string.Equals(a, "--skip-preverify", StringComparison.OrdinalIgnoreCase)) { skipPreverify = true; continue; }
                 if (string.Equals(a, "--allow-android-unsafe", StringComparison.OrdinalIgnoreCase)) { allowUnsafe = true; continue; }
                 if (string.Equals(a, "--cdb-root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { cdbRootArg = args[++i]; continue; }
+                if (TryParseTargetFlag(args, ref i, ref target, ref iceygoExe, ref outDir)) continue;
                 if (a.StartsWith("--", StringComparison.Ordinal))
                 {
                     Console.Error.WriteLine("알 수 없는 --build 옵션: " + a);
@@ -1224,16 +1278,17 @@ public partial class App : Application
             // B-12: 같은 이름 카드 별칭을 해석하려면 cdb 가 필요하다 (읽기 전용) + P1-3 --cdb-root
             var cdb = EnsureCardDatabase(project.Root, cdbRootArg);
             WarnIfNoCdb(cdb);
-            var source = RuleCodeGen.Generate(profile);
+            var source = RuleCodeGen.Generate(profile, target);
             foreach (var w in RuleCodeGen.Warnings) Console.WriteLine("WARN " + w);
             Console.WriteLine("CDB " + cdb + " aliases=" + CardDatabase.Instance.AliasGroupCount);
+            if (target == BuildTarget.Iceygo) Console.WriteLine("target=iceygo");
             var cls = RuleCodeGen.ClassName(profile.Engine);
 
             // P1-3: --build 사전검증 (UI [생성+컴파일] 의 PreBuildVerify 와 같은 게이트)
             if (!skipPreverify)
             {
                 Console.WriteLine("PREVERIFY C#5 ...");
-                var vr = CSharp5Verifier.Verify(project, source, cls);
+                var vr = CSharp5Verifier.Verify(project, source, cls, target, iceygoExe);
                 if (!vr.Ok)
                 {
                     foreach (var d in vr.Items) Console.Error.WriteLine("  " + d);
@@ -1252,7 +1307,7 @@ public partial class App : Application
             }
             else Console.WriteLine("PREVERIFY SKIPPED (--skip-preverify)");
 
-            var res = PluginBuilder.BuildFromSource(project, cls, source);
+            var res = PluginBuilder.BuildFromSource(project, cls, source, null, target, iceygoExe, outDir);
             if (res.Ok)
             {
                 Console.WriteLine("OK " + res.OutputPath);
@@ -1337,11 +1392,14 @@ public partial class App : Application
             string? pathArg = null;
             var jsonOut = false;
             var strict = false;
+            var target = BuildTarget.Legacy;
+            string? iceygoExe = null, outDir = null;
             for (var i = 1; i < args.Length; i++)
             {
                 var a = args[i];
                 if (string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase)) { jsonOut = true; continue; }
                 if (string.Equals(a, "--strict", StringComparison.OrdinalIgnoreCase)) { strict = true; continue; }
+                if (TryParseTargetFlag(args, ref i, ref target, ref iceygoExe, ref outDir)) continue;
                 if (a.StartsWith("--", StringComparison.Ordinal))
                 {
                     Console.Error.WriteLine("알 수 없는 --validate 옵션: " + a);
@@ -1355,7 +1413,7 @@ public partial class App : Application
             if (!File.Exists(path)) { Console.Error.WriteLine("파일 없음: " + path); return 2; }
 
             var text = File.ReadAllText(path);
-            var report = RuleValidator.ValidateJson(text, out var parseErr, path);
+            var report = RuleValidator.ValidateJson(text, out var parseErr, path, target);
             if (report == null)
             {
                 Console.Error.WriteLine("RULES FORMAT ERROR: " + parseErr + " (" + path + ")");

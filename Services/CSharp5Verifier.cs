@@ -37,14 +37,31 @@ namespace WindBotAIEditor.Services
         /// <para>2026-12-22 (P1-3): PluginBuilder 와 같은 옵션(호환 빌드 시 YGOSharp.OCGWrapper 제외 + WindBotCompat.dll 참조,
         /// Roslyn 재시도, 타임아웃·비동기 스트림 읽기, D: 우선 임시 경로)을 사용한다.</para>
         /// </summary>
-        public static Result Verify(WindBotProject? project, string source, string className)
+        public static Result Verify(WindBotProject? project, string source, string className,
+            BuildTarget target = BuildTarget.Legacy, string? iceygoExe = null)
         {
             var r = new Result();
             if (project == null) { r.Items.Add(new Diag { Code = "VERIFIER", Message = "WindBot 폴더가 열려 있지 않습니다" }); return r; }
-            if (!File.Exists(project.ExecutorBaseDll)) { r.Items.Add(new Diag { Code = "VERIFIER", Message = "ExecutorBase.dll 이 없습니다" }); return r; }
+            var isIceygo = target == BuildTarget.Iceygo;
+            string? resolvedIceygoExe = null;
+            if (isIceygo)
+            {
+                resolvedIceygoExe = PluginBuilder.ResolveIceygoExe(project, iceygoExe);
+                if (resolvedIceygoExe == null)
+                {
+                    r.Items.Add(new Diag { Code = "VERIFIER", Message = "[iceygo] WindBot.exe 경로가 필요합니다 — --iceygo-exe <path> 또는 환경변수 WINDBOT_ICEYGO_EXE" });
+                    return r;
+                }
+                if (!File.Exists(resolvedIceygoExe))
+                {
+                    r.Items.Add(new Diag { Code = "VERIFIER", Message = "[iceygo] iceygo WindBot.exe 를 찾을 수 없습니다: " + resolvedIceygoExe });
+                    return r;
+                }
+            }
+            else if (!File.Exists(project.ExecutorBaseDll)) { r.Items.Add(new Diag { Code = "VERIFIER", Message = "ExecutorBase.dll 이 없습니다" }); return r; }
 
             var srcText = source ?? "";
-            var isCompatBuild = srcText.Contains("CompatDefaultExecutor", StringComparison.Ordinal);
+            var isCompatBuild = !isIceygo && srcText.Contains("CompatDefaultExecutor", StringComparison.Ordinal);
             string? compatDll = null;
             if (isCompatBuild)
             {
@@ -67,12 +84,21 @@ namespace WindBotAIEditor.Services
                 var args = new StringBuilder();
                 args.Append("/nologo /target:library /platform:x86 /optimize+ ");
                 args.Append($"/out:\"{outPath}\" ");
-                args.Append($"/reference:\"{project.ExecutorBaseDll}\" ");
-                // B-70: 호환 모드에서는 YGOSharp.OCGWrapper.dll 을 참조하지 않는다 (PluginBuilder 와 동일)
-                if (!isCompatBuild && File.Exists(project.YgoSharpOcgDll)) args.Append($"/reference:\"{project.YgoSharpOcgDll}\" ");
-                if (File.Exists(project.YgoSharpNetDll)) args.Append($"/reference:\"{project.YgoSharpNetDll}\" ");
-                args.Append("/reference:System.Runtime.Serialization.dll ");
-                if (compatDll != null) args.Append($"/reference:\"{compatDll}\" ");
+                if (isIceygo)
+                {
+                    // net48 iceygo WindBot.exe 직접 참조 (ExecutorBase/YGOSharp/WindBotCompat 제외)
+                    args.Append($"/reference:\"{resolvedIceygoExe}\" ");
+                    args.Append("/reference:System.Runtime.Serialization.dll ");
+                }
+                else
+                {
+                    args.Append($"/reference:\"{project.ExecutorBaseDll}\" ");
+                    // B-70: 호환 모드에서는 YGOSharp.OCGWrapper.dll 을 참조하지 않는다 (PluginBuilder 와 동일)
+                    if (!isCompatBuild && File.Exists(project.YgoSharpOcgDll)) args.Append($"/reference:\"{project.YgoSharpOcgDll}\" ");
+                    if (File.Exists(project.YgoSharpNetDll)) args.Append($"/reference:\"{project.YgoSharpNetDll}\" ");
+                    args.Append("/reference:System.Runtime.Serialization.dll ");
+                    if (compatDll != null) args.Append($"/reference:\"{compatDll}\" ");
+                }
                 args.Append($"\"{srcPath}\"");
 
                 var psi = new ProcessStartInfo
@@ -100,14 +126,21 @@ namespace WindBotAIEditor.Services
                 r.Ok = !run.TimedOut && run.ExitCode == 0 && File.Exists(outPath);
                 if (!r.Ok) Parse(log, srcPath, r.Items);
 
-                // 호환 빌드(CompatDefaultExecutor)일 때만 Roslyn(C# 7.3) 으로 재시도 — 일반 빌드는 C#5 엄격 검증 유지
-                if (!r.Ok && !run.TimedOut && isCompatBuild)
+                // 호환 빌드(CompatDefaultExecutor) + iceygo 의 C#6+ 징후일 때만 Roslyn(C# 7.3) 으로 재시도 — 일반 빌드는 C#5 엄격 검증 유지
+                if (!r.Ok && !run.TimedOut && (isCompatBuild || (isIceygo && PluginBuilder.LooksLikeCSharp6(log))))
                 {
                     var rosRefs = new List<string>(RoslynBuilder.FrameworkRefs());
-                    rosRefs.Add(project.ExecutorBaseDll);
-                    if (!isCompatBuild && File.Exists(project.YgoSharpOcgDll)) rosRefs.Add(project.YgoSharpOcgDll);
-                    if (File.Exists(project.YgoSharpNetDll)) rosRefs.Add(project.YgoSharpNetDll);
-                    if (compatDll != null) rosRefs.Add(compatDll);
+                    if (isIceygo)
+                    {
+                        rosRefs.Add(resolvedIceygoExe!);
+                    }
+                    else
+                    {
+                        rosRefs.Add(project.ExecutorBaseDll);
+                        if (!isCompatBuild && File.Exists(project.YgoSharpOcgDll)) rosRefs.Add(project.YgoSharpOcgDll);
+                        if (File.Exists(project.YgoSharpNetDll)) rosRefs.Add(project.YgoSharpNetDll);
+                        if (compatDll != null) rosRefs.Add(compatDll);
+                    }
 
                     var stagedPath = outPath + ".roslyn.tmp.dll";
                     if (RoslynBuilder.TryBuild(new[] { srcPath }, rosRefs, stagedPath, className, out var rosLog))

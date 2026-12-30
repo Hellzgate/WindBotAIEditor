@@ -241,14 +241,43 @@ namespace WindBotAIEditor.Services
         }
 
         /// <summary>
+        /// R10 Phase 2: iceygo 호스트 WindBot.exe 경로 해석 — CLI 옵션(--iceygo-exe) &gt; 환경변수 WINDBOT_ICEYGO_EXE.
+        /// 미지정 시 null (legacy WindBot.exe 로의 암묵 폴백 금지).
+        /// </summary>
+        public static string? ResolveIceygoExe(WindBotProject? project, string? requested)
+        {
+            string? raw = null;
+            if (!string.IsNullOrWhiteSpace(requested)) raw = requested;
+            else
+            {
+                var env = Environment.GetEnvironmentVariable("WINDBOT_ICEYGO_EXE");
+                if (!string.IsNullOrWhiteSpace(env)) raw = env;
+            }
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            try { return Path.GetFullPath(raw!.Trim()); } catch { return raw!.Trim(); }
+        }
+
+        /// <summary>R10 Phase 2: iceygo 출력 디렉토리 — --out-dir 우선, 미지정 시 &lt;iceygo exe 폴더&gt;\Executors.</summary>
+        public static string ResolveIceygoOutDir(WindBotProject project, string iceygoExePath, string? outDir)
+        {
+            if (!string.IsNullOrWhiteSpace(outDir)) return Path.GetFullPath(outDir.Trim());
+            var dir = Path.GetDirectoryName(Path.GetFullPath(iceygoExePath)) ?? ".";
+            return Path.Combine(dir, "Executors");
+        }
+
+        /// <summary>
         /// 이미 생성된 C# 소스를 Executors/*.dll 로 컴파일한다.
         /// <paramref name="rulesSha256Override"/> 를 주면 디스크의 rules 파일 대신 그 해시를 빌드 스탬프에 기록한다
         /// (UI 가 빌드 직전에 메모리 프로필을 저장/해시한 경우 스탬프 시점 불일치를 막는다 — P1-1).
+        /// <para>R10 Phase 2: <paramref name="target"/> == Iceygo 면 net48 iceygo WindBot.exe 를 직접 참조하고
+        /// 출력을 <paramref name="outDir"/>(또는 iceygo exe 옆 Executors) 로 격리한다 — legacy Executors\ 덮어쓰기 원천 차단.</para>
         /// </summary>
-        public static BuildResult BuildFromSource(WindBotProject project, string className, string sourceText, string? rulesSha256Override = null)
+        public static BuildResult BuildFromSource(WindBotProject project, string className, string sourceText,
+            string? rulesSha256Override = null, BuildTarget target = BuildTarget.Legacy, string? iceygoExe = null, string? outDir = null)
         {
             var result = new BuildResult();
             var cls = className;
+            var isIceygo = target == BuildTarget.Iceygo;
 
             if (!IsValidIdentifier(cls))
                 return new BuildResult { Ok = false, Log = "엔진 이름이 C# 식별자로 유효하지 않습니다: " + cls };
@@ -256,18 +285,43 @@ namespace WindBotAIEditor.Services
             if (!File.Exists(CscPath))
                 return new BuildResult { Ok = false, Log = "csc.exe 를 찾을 수 없습니다: " + CscPath };
 
-            if (!File.Exists(project.ExecutorBaseDll))
-                return new BuildResult { Ok = false, Log = "ExecutorBase.dll 이 없습니다. WindBot 폴더를 확인하세요." };
+            string executorsDir;
+            string? resolvedIceygoExe = null;
+            if (isIceygo)
+            {
+                resolvedIceygoExe = ResolveIceygoExe(project, iceygoExe);
+                if (resolvedIceygoExe == null)
+                    return new BuildResult { Ok = false, Log = "[iceygo] WindBot.exe 경로가 필요합니다 — --iceygo-exe <path> 또는 환경변수 WINDBOT_ICEYGO_EXE" };
+                if (!File.Exists(resolvedIceygoExe))
+                    return new BuildResult { Ok = false, Log = "[iceygo] iceygo WindBot.exe 를 찾을 수 없습니다: " + resolvedIceygoExe };
 
-            project.EnsureExecutorsDir();
+                executorsDir = ResolveIceygoOutDir(project, resolvedIceygoExe, outDir);
+                // 안전 가드: 어떤 경우에도 legacy Executors\ 를 iceygo 출력으로 덮어쓰지 않는다
+                try
+                {
+                    var legacyDir = Path.GetFullPath(project.ExecutorsDir).TrimEnd('\\', '/');
+                    var iceDir = Path.GetFullPath(executorsDir).TrimEnd('\\', '/');
+                    if (string.Equals(legacyDir, iceDir, StringComparison.OrdinalIgnoreCase))
+                        return new BuildResult { Ok = false, Log = "[iceygo] 출력 디렉토리가 legacy Executors 와 같습니다(덮어쓰기 금지): " + iceDir + " — --out-dir 로 격리하세요" };
+                }
+                catch { }
+                Directory.CreateDirectory(executorsDir);
+            }
+            else
+            {
+                if (!File.Exists(project.ExecutorBaseDll))
+                    return new BuildResult { Ok = false, Log = "ExecutorBase.dll 이 없습니다. WindBot 폴더를 확인하세요." };
+                project.EnsureExecutorsDir();
+                executorsDir = project.ExecutorsDir;
+            }
 
-            var workDir = Path.Combine(project.ExecutorsDir, "_src");
+            var workDir = Path.Combine(executorsDir, "_src");
             Directory.CreateDirectory(workDir);
 
             var srcPath = Path.Combine(workDir, cls + ".cs");
             File.WriteAllText(srcPath, sourceText, new UTF8Encoding(true));
 
-            var outPath = Path.Combine(project.ExecutorsDir, cls + ".dll");
+            var outPath = Path.Combine(executorsDir, cls + ".dll");
 
             if (File.Exists(outPath))
             {
@@ -275,24 +329,33 @@ namespace WindBotAIEditor.Services
                 try { File.Move(outPath, backup); } catch { /* ignore */ }
             }
 
-            var isCompatBuild = sourceText != null && sourceText.Contains("CompatDefaultExecutor");
+            var isCompatBuild = !isIceygo && sourceText != null && sourceText.Contains("CompatDefaultExecutor");
             var args = new StringBuilder();
             args.Append("/nologo /target:library /platform:x86 /optimize+ ");
             args.Append($"/out:\"{outPath}\" ");
-            args.Append($"/reference:\"{project.ExecutorBaseDll}\" ");
-            // B-70: 호환 모드에서는 YGOSharp.OCGWrapper.dll 을 참조하지 않는다
-            //   (ExecutorBase.dll 이 같은 형식(NamedCard 등)을 갖고 있어 CS0433 이 난다)
-            var compatMode = isCompatBuild;
-            if (!compatMode && File.Exists(project.YgoSharpOcgDll)) args.Append($"/reference:\"{project.YgoSharpOcgDll}\" ");
-            if (File.Exists(project.YgoSharpNetDll)) args.Append($"/reference:\"{project.YgoSharpNetDll}\" ");
-            args.Append("/reference:System.Runtime.Serialization.dll ");
-            // B-70 (2026-11-02): 신버전 호환 베이스 — CompatDefaultExecutor 를 쓰는 소스면 참조를 추가한다
-            if (sourceText != null && sourceText.Contains("CompatDefaultExecutor"))
+            if (isIceygo)
             {
-                var compatDll = EnsureCompatDll(project, out var compatNote);
-                if (compatDll == null)
-                    return new BuildResult { Ok = false, Log = "WindBotCompat.dll 을 준비하지 못했습니다: " + compatNote };
-                args.Append($"/reference:\"{compatDll}\" ");
+                // iceygo = net48 WindBot.exe 직접 참조 단일 (ExecutorBase/YGOSharp/WindBotCompat 전면 제외)
+                args.Append($"/reference:\"{resolvedIceygoExe}\" ");
+                args.Append("/reference:System.Runtime.Serialization.dll ");
+            }
+            else
+            {
+                args.Append($"/reference:\"{project.ExecutorBaseDll}\" ");
+                // B-70: 호환 모드에서는 YGOSharp.OCGWrapper.dll 을 참조하지 않는다
+                //   (ExecutorBase.dll 이 같은 형식(NamedCard 등)을 갖고 있어 CS0433 이 난다)
+                var compatMode = isCompatBuild;
+                if (!compatMode && File.Exists(project.YgoSharpOcgDll)) args.Append($"/reference:\"{project.YgoSharpOcgDll}\" ");
+                if (File.Exists(project.YgoSharpNetDll)) args.Append($"/reference:\"{project.YgoSharpNetDll}\" ");
+                args.Append("/reference:System.Runtime.Serialization.dll ");
+                // B-70 (2026-11-02): 신버전 호환 베이스 — CompatDefaultExecutor 를 쓰는 소스면 참조를 추가한다
+                if (sourceText != null && sourceText.Contains("CompatDefaultExecutor"))
+                {
+                    var compatDll = EnsureCompatDll(project, out var compatNote);
+                    if (compatDll == null)
+                        return new BuildResult { Ok = false, Log = "WindBotCompat.dll 을 준비하지 못했습니다: " + compatNote };
+                    args.Append($"/reference:\"{compatDll}\" ");
+                }
             }
             args.Append($"\"{srcPath}\"");
 
@@ -322,20 +385,28 @@ namespace WindBotAIEditor.Services
                 // B-70 (2026-11-02): csc v4.0(C#5) 이 C#6+ 문법 때문에 실패하면 **Roslyn(C# 7.3)** 으로 다시 시도한다.
                 //   (신버전 실행기 포팅 코드에 `?.` · 문자열 보간 · 식 본문 멤버가 흔하다)
                 // 호환 모드는 csc(C#5) 오버로드 해석 차이(예: Enumerable.Sum 모호)도 있으므로 **항상** Roslyn 으로 재시도한다
+                // R10: iceygo 타깃도 C#6+ 문법(C#5 실패 로그가 C#6 징후)일 때만 Roslyn 폴백 — 참조는 iceygo exe + FrameworkRefs.
                 if (!result.Ok && !run.TimedOut && (isCompatBuild || LooksLikeCSharp6(result.Log)))
                 {
                     var isCompat = isCompatBuild;
                     var rosRefs = new List<string>(RoslynBuilder.FrameworkRefs());
-                    rosRefs.Add(project.ExecutorBaseDll);
-                    // 호환 모드에서는 YGOSharp.* 를 참조하지 않는다 — ExecutorBase.dll 이 같은 형식을 갖고 있어
-                    // `YGOSharp.OCGWrapper.NamedCard` 가 두 어셈블리에 존재(CS0433)하게 된다.
-                    if (!isCompat && File.Exists(project.YgoSharpOcgDll)) rosRefs.Add(project.YgoSharpOcgDll);
-                    // Network 는 NamedCard 중복이 없어 항상 참조한다(실행기가 YGOSharp.Network 를 쓸 수 있다)
-                    if (File.Exists(project.YgoSharpNetDll)) rosRefs.Add(project.YgoSharpNetDll);
-                    if (isCompat)
+                    if (isIceygo)
                     {
-                        var cd = EnsureCompatDll(project, out _);
-                        if (cd != null) rosRefs.Add(cd);
+                        rosRefs.Add(resolvedIceygoExe!);
+                    }
+                    else
+                    {
+                        rosRefs.Add(project.ExecutorBaseDll);
+                        // 호환 모드에서는 YGOSharp.* 를 참조하지 않는다 — ExecutorBase.dll 이 같은 형식을 갖고 있어
+                        // `YGOSharp.OCGWrapper.NamedCard` 가 두 어셈블리에 존재(CS0433)하게 된다.
+                        if (!isCompat && File.Exists(project.YgoSharpOcgDll)) rosRefs.Add(project.YgoSharpOcgDll);
+                        // Network 는 NamedCard 중복이 없어 항상 참조한다(실행기가 YGOSharp.Network 를 쓸 수 있다)
+                        if (File.Exists(project.YgoSharpNetDll)) rosRefs.Add(project.YgoSharpNetDll);
+                        if (isCompat)
+                        {
+                            var cd = EnsureCompatDll(project, out _);
+                            if (cd != null) rosRefs.Add(cd);
+                        }
                     }
                     var stagedPath = outPath + ".roslyn.tmp.dll";
                     string rosLog;
@@ -372,11 +443,27 @@ namespace WindBotAIEditor.Services
                             : (File.Exists(rulesPath) ? Sha256File(rulesPath) : "");
                         var srcSha = Sha256Text(sourceText);
                         var stampPath = Path.Combine(workDir, cls + ".build.json");
-                        var json = "{" + Environment.NewLine +
+                        string json;
+                        if (isIceygo)
+                        {
+                            var hostSha = Sha256File(resolvedIceygoExe!);
+                            json = "{" + Environment.NewLine +
+                                   "  \"builtAt\": \"" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\"," + Environment.NewLine +
+                                   "  \"rulesSha256\": \"" + rulesSha + "\"," + Environment.NewLine +
+                                   "  \"srcSha256\": \"" + srcSha + "\"," + Environment.NewLine +
+                                   "  \"target\": \"iceygo\"," + Environment.NewLine +
+                                   "  \"hostExeSha256\": \"" + hostSha + "\"," + Environment.NewLine +
+                                   "  \"hostExe\": \"" + resolvedIceygoExe!.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"" + Environment.NewLine +
+                                   "}" + Environment.NewLine;
+                        }
+                        else
+                        {
+                            json = "{" + Environment.NewLine +
                                    "  \"builtAt\": \"" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\"," + Environment.NewLine +
                                    "  \"rulesSha256\": \"" + rulesSha + "\"," + Environment.NewLine +
                                    "  \"srcSha256\": \"" + srcSha + "\"" + Environment.NewLine +
                                    "}" + Environment.NewLine;
+                        }
                         File.WriteAllText(stampPath, json, new UTF8Encoding(false));
                     }
                     catch { /* 스탬프 실패는 빌드 결과에 영향을 주지 않는다 */ }
