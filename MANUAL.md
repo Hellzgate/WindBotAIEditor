@@ -1,7 +1,7 @@
 ﻿# WindBot AI 에디터 — 사용설명서
 
 > 대상: EDOPro(WindBot Ignite)에서 **커스텀 AI 봇**을 만들고 싶은 사용자
-> 버전: 앱 1.4.0 · 규칙 스키마 11 · 문서 갱신 2026-10-29
+> 버전: 앱 1.15.0 · 규칙 스키마 13 · 문서 갱신 2026-12-22
 > 지원: **Windows**(편집기 + WindBot) · **Android**(WindBot 내장, 같은 봇 패키지 사용)
 
 ---
@@ -205,7 +205,7 @@ EDOPro의 AI(WindBot Ignite)는 **덱마다 전용 실행기(DLL)** 가 필요�
 `지금이 내 턴`, `지금이 메인/배틀/엔드 페이즈`, `체인 링크 수`, `현재 체인에 특정 카드 있음`, `이 카드는 효과 무효 상태`,
 `체인 마지막 카드가 무효`, `내 필드 앞면/뒷면 카드 수`, `내 세트(뒷면 마함) 수`,
 `내/상대 묘지 수`, `내 제외 카드 수`, `내 덱 남은 장수`, `내 엑스트라 덱 장수`, `공격력 차이(내 최고 − 상대 최고)`,
-`이 카드는 앞면/뒷면/수비 표시`.
+`이 카드는 앞면/뒷면/수비 표시`, **`덱에 특정 카드 있음(hasInDeck)` / `덱의 특정 카드 N장(deckCardCount)`**, **`이번 턴 내 효과 발동됨(OPT 추적)`**.
 
 > 팁: 같은 카드에 규칙을 여러 개 두고 **[분기 복제]** 로 조건만 바꾸면 "1순위/2순위/3순위" 분기가 됩니다.
 
@@ -237,7 +237,7 @@ EDOPro의 AI(WindBot Ignite)는 **덱마다 전용 실행기(DLL)** 가 필요�
 
 ### 8-2. 상황(언제)
 
-카드 선택(일반) · 합계 선택(릴리스/제물) · 예/아니오 · 옵션 선택 · 존(위치) 선택 · 표시형식 선택 · 체인 선택 등.
+카드 선택(일반) · 합계 선택(릴리스/제물) · **공개·다중 선택(SelectUnselect)** · 예/아니오 · 옵션 선택 · 존(위치) 선택 · 표시형식 선택 · 체인 선택 등.
 
 ### 8-3. 정책(무엇을)
 
@@ -250,6 +250,7 @@ EDOPro의 AI(WindBot Ignite)는 **덱마다 전용 실행기(DLL)** 가 필요�
 | **테마 카드 우선** | 테마(세트코드) 카드 우선, 없으면 다음 규칙 |
 | **발동 중인 카드** | 지금 체인에서 상대가 발동한 그 카드 |
 | **루트 다음 단계 카드** | ⑤ 전개 루트가 **다음에 필요로 하는 카드** — 커서 이후 단계 중 아직 없고 후보에 있는 첫 카드 (루트가 없으면 다음 규칙으로). **서치를 루트에 자동으로 맞춘다** |
+| **조기 완료 (`finish`)** | 공개·다중 선택에서 `revealLimit` 장 이하이고 `min==0` 이면 빈 선택으로 종료 (`SelectUnselect` 는 내부적으로 `OnSelectCard` 경유) |
 | 목록 순서대로 | 폴백 |
 
 > ⚠ **같은 카드가 옵션을 두 번 띄우면** 조건으로 구분이 안 됩니다. 그때는 `옵션desc` 로 나누고,
@@ -473,20 +474,40 @@ D-5. 로비에서 봇 선택
 ## 19. 고급: JSON · CLI
 
 ### 19-1. 규칙 JSON 직접 편집
-`Executors\_src\<엔진>.rules.json` — 스키마 11. 편집 후 앱에서 **규칙 불러오기 → 생성 + 컴파일**.
+`Executors\_src\<엔진>.rules.json` — 스키마 **13**. 편집 후 앱에서 **규칙 불러오기 → 생성 + 컴파일**.
+(스키마 11~12 JSON 은 불러올 때 자동 마이그레이션됩니다.)
+
+### 19-1-1. 스키마 13 DSL 확장
+
+| 항목 | 설명 |
+|---|---|
+| `on: "SelectUnselect"` + `pick: "finish"` / `revealLimit` | 공개·다중 선택(`MSG_SELECT_UNSELECT_CARD`)은 WindBot 이 `OnSelectCard(min=finishable?0:1, max=1, hint)` 로 라우팅됩니다 — `min==0` 일 때 **빈 목록으로 조기 완료** (+`revealLimit` 이면 남은 후보가 그 수 이하일 때만). 예: 하르모니아 공개 장수 제한 |
+| 조건 `hasInDeck` / `deckCardCount` | 덱에 특정 카드 존재 / N장 이상 (안전한 `ClientField.Deck` 조회) |
+| `oncePerTurnKey` · 조건 `myEffectActivatedThisTurn` | 턴당 1회(OPT) 효과 추적 — 같은 카드의 효과번호별 구분, 체인 성립/무효 롤백 반영 |
+| `ruleId` · `debugLogJsonl` | 로그에 안정 규칙 ID 포함, `debugLogJsonl: true` 면 결정 로그를 JSONL 로 출력 (기본 false) |
+| `excludeCards`·선택 필터 확장 | `SelectCard` 외 `SelectSum`·소재(`*Material`) 등 목록형 콜백에도 제외/필터 적용 |
+| 자유 플레이 폴백 | 카드별 규칙만 있는 행동 유형은 범용 `AddExecutor` 폴백을 뒤에 유지 (카드 무관·무조건 범용 규칙이 있을 때만 생략) |
 
 ### 19-2. CLI (창 없이)
 ```
-WindBotAIEditor.exe --build <rules.json> <WindBot폴더>     규칙 → DLL
+WindBotAIEditor.exe --help                                  전체 명령 도움말
+WindBotAIEditor.exe --version                               앱 버전(1.15.0) · 규칙 스키마(13)
+WindBotAIEditor.exe --build <rules.json> <WindBot폴더> [--skip-preverify] [--cdb-root <폴더>]   규칙 → DLL
+WindBotAIEditor.exe --check <rules.json>                    C#5 컴파일 사전검증 (ProfileJsonGuard 적용)
 WindBotAIEditor.exe --gen   <rules.json> <out.cs> [WindBot] 소스만 생성
 WindBotAIEditor.exe --export <봇이름> <out.zip> <WindBot폴더>  봇 패키지
-WindBotAIEditor.exe --decktest <ydk>                        덱 검사
-WindBotAIEditor.exe --routetest <rules.json>                루트 왕복 검사
-WindBotAIEditor.exe --uicheck [rules.json]                  UI/컨트롤 점검
+WindBotAIEditor.exe --decktest <ydk>                        덱 검사 (임시 폴더 — 라이브 덱 미오염)
+WindBotAIEditor.exe --routetest <rules.json> [out.json]     루트 왕복 검사 (출력 기본 D: 우선)
+WindBotAIEditor.exe --uicheck [rules.json] [--only <필터>]   UI/컨트롤 점검 (HeadlessMode)
+WindBotAIEditor.exe --analyze-deck <ydk> [EDOPro폴더] [--out <json>]  덱 카드 메타·Lua 정적 사실 JSON
+WindBotAIEditor.exe --validate <rules.json> [--json]        규칙 논리 오류 정적 검증 (리포트)
+WindBotAIEditor.exe --deploy-nas <rules.json> [--dry-run] [--apply] [--windbot <폴더>] [--key <ssh키>]   PC↔NAS 해시·백업·업로드 절차 (기본 dry-run, 실제 업로드는 --apply)
 WindBotAIEditor.exe --shot <폴더|파일.png> [--size 1560x1000] [--profile r.json]  화면 PNG 저장(창 안 뜸)
 WindBotAIEditor.exe --dbscan <EDOPro폴더>                   cdb/문자열 점검
 WindBotAIEditor.exe --prerelease <경로> [--convert]         프리릴리즈 확인/변환
 ```
+- 알 수 없는 `--플래그` 는 창을 띄우지 않고 stderr 안내 + **exit 2**.
+- `--build`/`--check` 는 `ProfileJsonGuard`·`ProfileLoader` 로 분석 덤프/형식 오류를 거부하고(exit 5), `--build` 는 csc(C#5) 사전검증 후 빌드합니다. CDB 0개면 명시적 경고.
 
 ---
 

@@ -6,6 +6,8 @@
 
 **덱을 지정하고, 그 AI가 할 행동을 유희왕식 규칙으로 편집해 저장한 뒤, 그 AI로 듀얼**하는 도구.
 
+> 앱 버전 **1.15.0** · 규칙 스키마 **13** (schemaVersion 13, 구버전 11~12 JSON 자동 마이그레이션)
+
 - UI: WPF (.NET 8)
 - 플러그인 컴파일: .NET Framework 4.0 `csc.exe` (WindBot이 4.0 기반)
 - 생성 코드 문법: **C# 5** (표현식 본문·문자열 보간·`?.` 사용 불가)
@@ -62,7 +64,7 @@ int  OnSelectOption(IList<long> options)
 
 ---
 
-## 2. 규칙 DSL (schema v2)
+## 2. 규칙 DSL (schema 13)
 
 ### 2.1 행동 규칙 (`actions`)
 
@@ -180,12 +182,29 @@ AddExecutor(ExecutorType.Activate, 14558128, () => (EventCount(Enemy, 8) >= 2));
 - 여러 장이 한 번에 이동하면 수량만큼 집계하고, 턴이 바뀌면 0으로 초기화한다.
 - 상대의 비공개 영역 이동은 수량 기반이라 "서치"와 "덱→패 효과"를 완전히 구분하지는 못한다.
 
+### 2.2-1. 스키마 13 확장 (P1-4 ~ P1-9)
+
+| 항목 | 의미 | 생성 코드 |
+|---|---|---|
+| `on: "SelectUnselect"` + `pick: "finish"` | 공개/다중 선택(`OnSelectCard` 로 라우팅, `min == 0` = 완료 가능)을 `revealLimit` 장에서 **조기 완료** | `if (min == 0 && cards.Count <= revealLimit) return new List<ClientCard>();` (`min == 0` 만 쓰면 한도 없음) |
+| 조건 `hasInDeck` | 내/상대 **덱에 특정 카드 존재** | `ClientField.Deck` 안전 조회 헬퍼 |
+| 조건 `deckCardCount` | 덱에 특정 카드가 `value` 장 이상 (`op`/`card`/`side`) | `Deck` 안전 조회 + 개수 비교 |
+| `oncePerTurnKey` (행동·조건) | 턴당 1회(OPT) 키 — 같은 카드의 다른 효과 번호를 구분 | `OnChaining`/`OnChainSolved`/`OnChainNegated` 추적 |
+| 조건 `myEffectActivatedThisTurn` | 이번 턴 내가 그 효과를 이미 발동했는지 | OPT 추적 헬퍼 |
+| `ruleId` (행동·선택·금지) | 로그에 남는 **안정 규칙 ID** (없으면 자동 생성) | `LogHit(...)` 에 `ruleId` 포함 |
+| `debugLogJsonl: true` | 결정 로그를 **JSONL**(한 줄=JSON 객체)로 출력 | 기본 false(기존 텍스트 로그 유지) |
+| `excludeCards`·선택 필터 확장 | `SelectCard` 외 `SelectSum`/소재(`*Material`)·`SelectUnselect` 등 목록형 콜백에도 적용 | 후보 공통 필터 + `pool` 게이트 |
+| `freePlay` 폴백 유지 | 카드별 규칙만 있는 행동 유형은 **범용 `AddExecutor` 폴백을 뒤에 유지** (카드 무관·무조건 범용 규칙이 있을 때만 생략) | 자유 플레이 커버리지 유지 |
+
+> 구형 `schemaVersion 11~12` JSON 은 읽을 때 자동 마이그레이션되며, 새 키가 없는 규칙의 생성 코드는 기존과 동일합니다.
+
 ### 2.3 선택 규칙 (`choices`) — 소재·릴리스·대상 지정
 
 | `on` | 대상 상황 |
 |---|---|
 | `SelectCard` | 일반 카드 선택 (효과 대상 등) |
 | `SelectSum` | 합계 선택 (릴리스/제물) |
+| `SelectUnselect` | 공개·다중 선택 — WindBot 이 `OnSelectCard(min=finishable?0:1, max=1, hint)` 로 라우팅. `pick: "finish"` + `revealLimit` 로 `min == 0` 일 때 빈 선택 조기 완료 |
 | `RitualTribute` | 의식 릴리스 |
 | `FusionMaterial` / `SynchroMaterial` / `XyzMaterial` / `LinkMaterial` | 각 소재 선택 |
 | `PendulumSummon` | 펜듈럼 소환 |
@@ -195,7 +214,7 @@ AddExecutor(ExecutorType.Activate, 14558128, () => (EventCount(Enemy, 8) >= 2));
 | `SelectPlace` | 존 선택 (첫 빈 존 또는 지정 인덱스) |
 | `SelectPosition` | 표시형식 (공격 우선 / 수비 우선) |
 
-정책(`pick`): `enemyHighestAttack`(공격력↓), `enemyLowestAttack`(공격력↑), `enemyHighestDefense`, `lowestLevel`, `codeMatch`(+`card`), `themeMatch`, `firstAvailable`
+정책(`pick`): `enemyHighestAttack`(공격력↓), `enemyLowestAttack`(공격력↑), `enemyHighestDefense`, `lowestLevel`, `codeMatch`(+`card`), `themeMatch`, `chainCard`, `routeNext`, `firstAvailable`, **`finish`**(공개·다중 선택 조기 완료 — `min == 0` 이면 빈 목록 반환, `revealLimit` 로 공개 장수 제한)
 
 **`themeMatch`(테마 카드 우선)** — 테마 setcode(+몬스터만)에 맞는 카드를 후보 순서대로 `max` 장 고른다.
 `excludeCards` 로 특정 카드를 뺀다. **고를 카드가 없으면 그 규칙을 건너뛰고 다음 우선순위 규칙으로** 넘어간다.
@@ -471,13 +490,26 @@ EDOPro 가 직접 띄운 봇(인자 없음)에서도 엔진별 대사가 적용�
 > 덱/봇 목록을 수정한 뒤에는 **WindBot 과 EDOPro 를 재시작**해야 한다.
 > (에디터의 저장/재읽기 자체는 `--decktest` 로 검증됨: write/read/update/list 모두 PASS)
 
-헤드리스:
+헤드리스 CLI (앱 1.15.0 / 스키마 13):
 
 ```powershell
-WindBotAIEditor.exe --build samples\sample-profile-v2.json D:\edopro\WindBot
-WindBotAIEditor.exe --dbscan D:\edopro\WindBot      # CDB 후보/연결 확인
-WindBotAIEditor.exe --decktest D:\edopro\WindBot    # 덱 저장/갱신 왕복 검사
+WindBotAIEditor.exe --help                                 # 전체 명령 도움말 (창 안 뜸)
+WindBotAIEditor.exe --version                              # 앱 버전·규칙 스키마 출력
+WindBotAIEditor.exe --build samples\sample-profile-v2.json D:\edopro\WindBot   # 규칙 → DLL (사전검증 --skip-preverify, --cdb-root 지원)
+WindBotAIEditor.exe --check samples\sample-profile-v2.json                     # C#5 컴파일 사전검증
+WindBotAIEditor.exe --gen <rules.json> <out.cs>                                # 생성 소스만 저장
+WindBotAIEditor.exe --dbscan D:\edopro\WindBot                                # CDB 후보/연결 확인
+WindBotAIEditor.exe --decktest D:\edopro\WindBot                              # 덱 저장/갱신 왕복 검사 (임시 폴더 사용)
+WindBotAIEditor.exe --routetest <rules.json> [out.json]                        # ⑤ 루트 JSON 왕복
+WindBotAIEditor.exe --uicheck [rules.json] [--only <필터>]                     # UI 자기검사 (HeadlessMode)
+WindBotAIEditor.exe --analyze-deck <AI_x.ydk> [D:\edopro] [--out deck.json]    # 덱 카드 메타 + Lua 정적 사실 JSON
+WindBotAIEditor.exe --validate <rules.json> [--json]                           # 규칙 논리 오류 정적 검증
+WindBotAIEditor.exe --deploy-nas <rules.json> [--dry-run]                      # PC↔NAS DLL/덱 해시·백업·업로드 절차
 ```
+
+- 알 수 없는 `--플래그` 는 GUI 창을 띄우지 않고 stderr 안내 후 **exit 2** 로 종료합니다.
+- `--build`/`--check` 는 `ProfileJsonGuard`/`ProfileLoader` 로 분석 덤프·형식 오류를 거부하고, csc(C#5) 사전검증 후 빌드합니다. CDB 0개면 경고를 표시합니다.
+- `--deploy-nas` 는 기본적으로 dry-run(계획·로컬 해시만)이며 실제 업로드는 `--apply` 를 명시해야 합니다. 실행 중 프로세스를 강제 종료하지 않습니다.
 
 ---
 

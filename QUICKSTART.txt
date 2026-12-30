@@ -1,5 +1,6 @@
 WindBot AI 에디터 — 배포용 안내
 =================================
+  앱 버전 1.15.0 · 규칙 스키마 13 (schemaVersion 13, 구버전 11~12 자동 변환)
 
 ■ 무엇인가요?
   EDOPro 의 AI(WindBot)가 어떤 플레이를 할지 "유희왕식 규칙"으로 편집하고,
@@ -88,6 +89,29 @@ WindBot AI 에디터 — 배포용 안내
   - "효과번호 기록" 체크 후 빌드하면, 발동 시 카드ID/효과번호가 콘솔에 출력됩니다
   - 금지 규칙의 "턴"은 모든 금지 유형에 적용됩니다 (내 턴에만 / 상대 턴에만 / 턴 무관)
     → 금지 규칙의 효과번호를 정확히 지정할 때 사용하세요
+
+■ 스키마 13 규칙 DSL 확장 (요약)
+  - 공개·다중 선택 완료: 상황 [SelectUnselect] + 정책 [finish] / [revealLimit]
+    → WindBot 은 OnSelectCard(min=finishable?0:1, max=1, hint) 로 라우팅 — min==0 이면 빈 선택으로 조기 완료
+    (하르모니아 공개 장수 제한 등)
+  - 조건 [hasInDeck] / [deckCardCount]: 덱에 특정 카드 존재 / N장 이상
+  - [oncePerTurnKey] + 조건 [myEffectActivatedThisTurn]: 턴당 1회(OPT) 효과 추적
+  - [ruleId] + [debugLogJsonl]: 로그에 안정 규칙 ID, JSONL 로그 출력(기본 OFF)
+  - [excludeCards]·선택 필터가 SelectSum·소재 등 목록형 콜백에도 적용
+  - 자유 플레이: 카드별 규칙만 있는 행동 유형은 범용 AddExecutor 폴백을 뒤에 유지
+  ※ 구형 스키마 11~12 JSON 은 불러올 때 자동 마이그레이션됩니다
+
+■ 헤드리스 CLI (창 없이)
+  WindBotAIEditor.exe --help                     전체 명령 도움말 (창 안 뜸)
+  WindBotAIEditor.exe --version                  앱 버전 · 규칙 스키마 확인
+  WindBotAIEditor.exe --build <rules.json> <WindBot폴더> [--skip-preverify] [--cdb-root <폴더>]
+  WindBotAIEditor.exe --check <rules.json>       C#5 컴파일 사전검증
+  WindBotAIEditor.exe --analyze-deck <ydk> [EDOPro폴더] [--out <json>]   덱 메타·Lua 정적 분석
+  WindBotAIEditor.exe --validate <rules.json> [--json]                   규칙 논리 오류 검증
+  WindBotAIEditor.exe --deploy-nas <rules.json> [--dry-run] [--apply] [--windbot <폴더>] [--key <ssh키>]   PC↔NAS 해시·백업·업로드 절차 (기본 dry-run)
+  WindBotAIEditor.exe --uicheck [rules.json] [--only <필터>]             UI 자기검사 (환경 비의존)
+  - 알 수 없는 --플래그는 창을 띄우지 않고 안내 후 exit 2 로 끝납니다
+  - 분석 덤프 JSON 을 규칙으로 오인하지 않도록 --build/--check 가 형식 검사를 먼저 합니다
 
 ■ 문제가 생기면
   - 빌드 로그에 csc 오류가 보이면 그 문장을 그대로 전달해 주세요
