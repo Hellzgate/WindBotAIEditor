@@ -73,7 +73,8 @@ public partial class App
             }
 
             var w0 = new MainWindow();
-            if (dark.HasValue && w0.Content is FrameworkElement) ApplyThemeForShot(dark.Value);
+            // R16 보정: 테마 사전만 바꾸면 우상단 '다크 모드' 체크박스가 이전 상태로 남는다 → 체크박스까지 동기화(설정 저장 없음)
+            if (dark.HasValue && w0.Content is FrameworkElement) w0.ApplyThemeForShot(dark.Value);
             if (profile != null && !w0.LoadProfileFile(profile))
                 Console.WriteLine("SHOT profile LOAD_FAILED " + profile);
 
@@ -97,10 +98,11 @@ public partial class App
                 screens.Add(("01-deck", "덱", null));
                 for (var i = 0; i < WindBotAIEditor.MainWindow.RuleTabHeaders.Length; i++)
                     screens.Add(($"0{i + 2}-rules-{i}", "⚙ AI 설정", i));
-                screens.Add(("08-bots", "봇 목록 (로비 AI)", null));
-                screens.Add(("09-dialogs", "봇 대사", null));
-                screens.Add(("10-cards", "카드 DB / Lua", null));
-                screens.Add(("11-verify", "검증 / 실행", null));
+                // R16 보정: 규칙 서브탭이 7개(02~08-rules-0..6)가 되어 08- 접두사 중복 → 09~12 로 이어 번호를 매긴다.
+                screens.Add(("09-bots", "봇 목록 (로비 AI)", null));
+                screens.Add(("10-dialogs", "봇 대사", null));
+                screens.Add(("11-cards", "카드 DB / Lua", null));
+                screens.Add(("12-runtime", "런타임 · 검증 · 배포", null));
             }
 
             var saved = 0;
@@ -208,13 +210,4 @@ public partial class App
         Dispatcher.PushFrame(frame);
     }
 
-    private static void ApplyThemeForShot(bool dark)
-    {
-        var dict = new ResourceDictionary
-        {
-            Source = new Uri(dark ? "Themes/Dark.xaml" : "Themes/Light.xaml", UriKind.Relative)
-        };
-        var md = Current.Resources.MergedDictionaries;
-        if (md.Count > 0) md[0] = dict; else md.Add(dict);
-    }
 }

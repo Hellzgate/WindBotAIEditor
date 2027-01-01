@@ -220,6 +220,8 @@ namespace WindBotAIEditor.Services
             bool hasEffectBlockHelper = effectBlocks.Count > 0 || needNegateVsImmune || needDestroyVsImmune;   // IsForbiddenEffect 가 실제로 생성되는 조건과 동일
             // 2026-11-01: "이번 턴 효과를 사용한 몬스터" 추적이 필요한가 (조건 enemyUnusedEffectCount / ② 필터 skipEffectUsed)
             bool needEffectUsed = UsesEffectUsed(p, choices, firstSets, secondSets);
+            // R15c (2027-01-01): 런타임 헛발동 자동 학습 안전벨트 — opt-in (NoopBlockCards 가 비면 훅 비활성, 헬퍼는 항상 방출)
+            bool needNoopBelt = p.NoopBlockCards != null && p.NoopBlockCards.Count > 0;
             bool protectExtra = p.FreePlayProtectExtra;   // B-16: 릴리스/제물에서 엑스트라 덱 몬스터 제외
             // B-18: 자유 플레이 Summon 실행기가 실제로 배출될 때만 "제물 여력" 가드/헬퍼를 넣는다.
             //   ① 행동으로 명시한 Summon 은 건드리지 않는다(자유 플레이 전용).
@@ -748,8 +750,12 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("        public override void OnChainEnd()");
                 sb.AppendLine("        {");
                 sb.AppendLine("            CheckDestroyResult();");
+                sb.AppendLine("            CheckNoopBelt();   // R15c: 헛발동 자동 학습 안전벨트 판정(대상 카드 없으면 즉시 반환)");
                 sb.AppendLine("            base.OnChainEnd();");
                 sb.AppendLine("        }");
+                // ---- R15c 엔진 영구 업그레이드 ③ ④: 자동 내성 테이블 + 런타임 안전벨트 헬퍼 ----
+                EmitEngineAutoImmunity(sb);
+                EmitNoopBeltHelpers(sb, p);
                 sb.AppendLine();
             }
 
@@ -759,7 +765,11 @@ namespace WindBotAIEditor.Services
             // ---- 존 지정 (소환 존 / 마함 열 회피) ----
             var zoneActions = actions.Where(a => a.Card > 0 && (a.SummonZone == "main" || a.SummonZone == "extra")).ToList();
             bool hasTokenPlace = !string.IsNullOrWhiteSpace(p.TokenPlaceOrder) || p.TokenAvoidLinkedZones;
-            if (!p.CompatBase && (zoneActions.Count > 0 || avoidColumnCard > 0 || placeRules.Count > 0 || p.LinkPlaceAware || hasTokenPlace))   // N-5 / B-70 / R11 토큰 배치: CompatBase 면 원본이 담당
+            // R17: rawMembers 에 TryCustomSelectPlace(...) 선언/호출이 있을 때만 OnSelectPlace 최상단 커스텀 훅을 방출한다
+            //      (TryCustomSelectCard 와 동일 패턴 — 미사용 프로필은 생성 코드 변화 0)
+            bool hasCustomSelectPlace = !string.IsNullOrEmpty(p.RawMembers)
+                && Regex.IsMatch(p.RawMembers, @"\bTryCustomSelectPlace\s*\(");
+            if (!p.CompatBase && (zoneActions.Count > 0 || avoidColumnCard > 0 || placeRules.Count > 0 || p.LinkPlaceAware || hasTokenPlace || hasCustomSelectPlace))   // N-5 / B-70 / R11 토큰 배치: CompatBase 면 원본이 담당
             {
                 sb.AppendLine();
                 if (avoidColumnCard > 0)
@@ -786,6 +796,15 @@ namespace WindBotAIEditor.Services
                 {
                     sb.AppendLine("            int ruleZone = SelectZoneByRule(cardId, player, location, available);");
                     sb.AppendLine("            if (ruleZone >= 0) return ruleZone;   // ② 선택 규칙(조건 포함)이 먼저");
+                }
+                // R17: rawMembers TryCustomSelectPlace 훅 (placeRules 직후 · avoidColumnCard 직전).
+                //   legacy OnSelectPlace 는 cardId 가 long 이므로 rawMembers 시그니처(int cardId)에 맞춰 (int) 캐스팅.
+                //   반환 0 또는 available 에 없는 비트면 무시하고 기존 로직으로 폴백한다.
+                if (hasCustomSelectPlace)
+                {
+                    sb.AppendLine("            // R17: rawMembers TryCustomSelectPlace 훅 — 0/미허용 비트면 기존 로직 폴백");
+                    sb.AppendLine("            int _customPlace = TryCustomSelectPlace((int)cardId, player, location, available);");
+                    sb.AppendLine("            if (_customPlace != 0 && (_customPlace & available) != 0) return _customPlace;");
                 }
                 // R11: 토큰 3129528(수면의 희생양) 외곽 배치 + 링크 존 회피 (TokenPlaceOrder / TokenAvoidLinkedZones 설정 시에만 방출)
                 if (hasTokenPlace)
@@ -984,7 +1003,7 @@ namespace WindBotAIEditor.Services
             }
             // ---- 상태 필드 / OnChaining / OnNewTurn ----
             bool emitsSecondRoute = hasSecondRoute || secondUsesFirst;
-            if (opps.Count > 0 || hasAnyRoute || avoidColumnCard > 0 || needEffectUsed || needActivatedThisTurn || needOptTracking)
+            if (opps.Count > 0 || hasAnyRoute || avoidColumnCard > 0 || needEffectUsed || needActivatedThisTurn || needOptTracking || needNoopBelt)
             {
                 sb.AppendLine();
                 foreach (var o in opps)
@@ -1108,7 +1127,7 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("        }");
                 sb.AppendLine();
             }
-                if (opps.Count > 0 || avoidColumnCard > 0 || needEffectUsed || hasAnyRoute || needActivatedThisTurn || needOptTracking)
+                if (opps.Count > 0 || avoidColumnCard > 0 || needEffectUsed || hasAnyRoute || needActivatedThisTurn || needOptTracking || needNoopBelt)
                 {
                     sb.AppendLine("        public override void OnChaining(int player, ClientCard card)");
                     sb.AppendLine("        {");
@@ -1153,12 +1172,17 @@ namespace WindBotAIEditor.Services
                         }
                         sb.AppendLine("            }");
                     }
+                    if (needNoopBelt)
+                    {
+                        sb.AppendLine("            // R15c: 헛발동 자동 학습 안전벨트 — 대상 카드의 내 발동 직전 상대 몬스터존 상태를 기억");
+                        sb.AppendLine("            if (player == 0 && Duel.Phase != DuelPhase.End && IsNoopBeltContext(card)) EngineRecordRemovalAttempt(card.Id);");
+                    }
                     sb.AppendLine("            base.OnChaining(player, card);");
                     sb.AppendLine("        }");
                     sb.AppendLine();
                 }
 
-                if (opps.Count > 0 || hasAnyRoute || needEffectUsed || needActivatedThisTurn || needOptTracking)
+                if (opps.Count > 0 || hasAnyRoute || needEffectUsed || needActivatedThisTurn || needOptTracking || needNoopBelt)
                 {
                     sb.AppendLine("        public override void OnNewTurn()");
                     sb.AppendLine("        {");
@@ -1185,6 +1209,7 @@ namespace WindBotAIEditor.Services
                         if (hasFirstRoute) sb.AppendLine("            SelectRouteFirst();");
                         if (emitsSecondRoute) sb.AppendLine("            SelectRouteSecond();");
                     }
+                    if (needNoopBelt) sb.AppendLine("            EngineResetNoopBelt();   // R15c: 새 턴 — 헛발동 학습 벨트 기록 초기화");
                     sb.AppendLine("            base.OnNewTurn();");
                     sb.AppendLine("        }");
                 }
@@ -1236,13 +1261,16 @@ namespace WindBotAIEditor.Services
                 EmitRouteNextHelpers(sb, routePickRules, false, false, useAliasForPick, p.DebugEffectLog);
 
             // ---- 발동 금지 ----
-            bool needPreActivate = forbidActivate.Count > 0 || forbidNoTargetField.Count > 0 || forbidNoTargetCard.Count > 0 || forbidNoTargetEnemy.Count > 0 || chainLimits.Count > 0 || forbidChainToMine.Count > 0 || avoidColumnCard > 0;
+            bool needPreActivate = forbidActivate.Count > 0 || forbidNoTargetField.Count > 0 || forbidNoTargetCard.Count > 0 || forbidNoTargetEnemy.Count > 0 || chainLimits.Count > 0 || forbidChainToMine.Count > 0 || avoidColumnCard > 0 || needNoopBelt;
             if (needPreActivate)
             {
                 sb.AppendLine();
                 sb.AppendLine("        public override bool OnPreActivate(ClientCard card)");
                 sb.AppendLine("        {");
                 sb.AppendLine("            if (card == null) return base.OnPreActivate(card);");
+                if (needNoopBelt)
+                    sb.AppendLine("            if (Duel.Phase != DuelPhase.End && IsNoopBeltContext(card) && EngineIsRemovalBlockedThisTurn(card.Id)) return false;   // R15c: 헛발동 학습 veto (인자 card 만 사용 — legacy OnPreActivate Card 는 이전 값)");
+
                 if (avoidColumnCard > 0)
                 {
                     sb.AppendLine("            // " + avoidColumnCard + " 를 세트에서 발동하면 그 열의 다른 마함이 이 턴 무효가 된다 → 열을 기억");
@@ -1344,6 +1372,17 @@ namespace WindBotAIEditor.Services
 
             // P1-4: SelectUnselect 는 WindBot 이 OnSelectCard(min=0/1, max=1, hint)로 라우팅하므로
             //   SelectCard 콜백 규칙 목록에 합친다 (중복 OnSelectCard 오버라이드 방지).
+            // R15c (2027-01-01): TryCustomSelectCard 단일 훅 정식 승격 — rawMembers 에 메서드 선언이 있을 때만 방출.
+            //   선언 시그니처의 인자 수를 세어 4인자(cards,min,max,hint) / 5인자(+cancelable) 모두 지원한다.
+            var mCustomSel = string.IsNullOrEmpty(p.RawMembers) ? Match.Empty
+                : Regex.Match(p.RawMembers, @"\bIList<ClientCard>\s+TryCustomSelectCard\s*\(([^)]*)\)");
+            bool hasCustomSelect = mCustomSel.Success;
+            int customSelectArgs = 0;
+            if (hasCustomSelect)
+            {
+                var rawArgs = mCustomSel.Groups[1].Value.Trim();
+                customSelectArgs = rawArgs.Length == 0 ? 0 : rawArgs.Split(',').Length;
+            }
             var callbacks = new HashSet<string>();
             foreach (var c in listChoices)
             {
@@ -1361,6 +1400,7 @@ namespace WindBotAIEditor.Services
             var protectCbs = new[] { "SelectSum", "SelectCard", "RitualTribute" };
             if (protectExtra)
                 foreach (var cb in protectCbs) callbacks.Add(cb);
+            if (hasCustomSelect && !callbacks.Contains("SelectCard")) callbacks.Add("SelectCard");   // R15c: 커스텀 SelectCard 훅용
 
             foreach (var cb in callbacks)
             {
@@ -1377,7 +1417,7 @@ namespace WindBotAIEditor.Services
                                   || (isSelectCard && (forbidTarget.Count > 0 || forbidNoTargetField.Count > 0 || forbidNoTargetCard.Count > 0 || forbidNoTargetEnemy.Count > 0))
                                   || (!isSelectCard && needReleaseFilter);
                 if (p.CompatBase) continue;   // B-70: 원본 rawMembers 가 ...New 로 제공
-                if (rulesForCb.Count == 0 && !needFilter) continue;
+                if (rulesForCb.Count == 0 && !needFilter && !(cb == "SelectCard" && hasCustomSelect)) continue;
 
                 sb.AppendLine();
                 if (isSelectCard && rulesForCb.Any(c => c.On == "SelectUnselect"))
@@ -1400,6 +1440,15 @@ namespace WindBotAIEditor.Services
                 {
                     sb.AppendLine("        public override " + sig.ReturnType + " " + sig.Name + "(" + sig.Params + ")");
                     sb.AppendLine("        {");
+                }
+                // R15c (2027-01-01): 단일 커스텀 선택 훅 — SelectCardCore/OnSelectCard 최상단(모든 필터·규칙보다 먼저)
+                if (cb == "SelectCard" && hasCustomSelect)
+                {
+                    var customCallArgs = customSelectArgs == 4
+                        ? "cards, (int)min, (int)max, (int)hint"
+                        : "cards, (int)min, (int)max, (int)hint, cancelable";
+                    sb.AppendLine("            // R15c: rawMembers TryCustomSelectCard(" + customSelectArgs.ToString() + "인자) 선언 감지 — 최상단 커스텀 선택 훅");
+                    sb.AppendLine("            { IList<ClientCard> customPick = TryCustomSelectCard(" + customCallArgs + "); if (customPick != null) return customPick; }");
                 }
 
                 var srcList = "cards";
@@ -1813,7 +1862,7 @@ namespace WindBotAIEditor.Services
             // 존 선택: 소환 존/열 회피가 같은 메서드를 쓰므로, 그때는 헬퍼만 만들고 위에서 호출한다 (중복 정의 방지)
             if (!p.CompatBase && placeRules.Count > 0)
             {
-                bool mergedPlace = zoneActions.Count > 0 || avoidColumnCard > 0 || hasTokenPlace;
+                bool mergedPlace = zoneActions.Count > 0 || avoidColumnCard > 0 || hasTokenPlace || hasCustomSelectPlace;
                 if (!mergedPlace)
                 {
                     sb.AppendLine();
@@ -2152,7 +2201,7 @@ namespace WindBotAIEditor.Services
                 "            {",
                 "                ClientCard c = f.MonsterZone[i];",
                 "                if (c == null || !c.IsCode(code)) continue;",
-                "                if (c.Overlays != null && c.Overlays.Count >= n) return true;",
+                ctx.IsIceygo ? "                if (c.OverlayCount >= n) return true;" : "                if (c.Overlays != null && c.Overlays.Count >= n) return true;",
                 "            }",
                 "            return false;"));
 
@@ -2249,10 +2298,12 @@ namespace WindBotAIEditor.Services
                 "            }",
                 "            return n;"));
             // N-6: 펜듈럼 — P존(마함존 0·4) 카드 수와 스케일 범위 (ClientCard.LScale/RScale)
+            // R14b W-3: iceygo SpellZone 은 8칸(0~4 S/T, 5 필드, 6~7 P존) → 전체 순회. legacy 는 i < 5 유지.
+            string pendLoop = ctx.IsIceygo ? "            for (int i = 0; i < f.SpellZone.Length; i++)" : "            for (int i = 0; i < f.SpellZone.Length && i < 5; i++)";
             if (needPendulum) sb.Append(StaticHelper("PendulumCount", "int", "ClientField f",
                 "            if (f == null || f.SpellZone == null) return 0;",
                 "            int n = 0;",
-                "            for (int i = 0; i < f.SpellZone.Length && i < 5; i++)",
+                pendLoop,
                 "            {",
                 "                ClientCard c = f.SpellZone[i];",
                 "                if (c != null && (c.Type & 0x1000000) != 0) n++;   // 펜듈럼",
@@ -2261,7 +2312,7 @@ namespace WindBotAIEditor.Services
             if (needPendulum) sb.Append(StaticHelper("PendulumCovers", "bool", "ClientField f, int level",
                 "            if (f == null || f.SpellZone == null) return false;",
                 "            int low = 99, high = 0;",
-                "            for (int i = 0; i < f.SpellZone.Length && i < 5; i++)",
+                pendLoop,
                 "            {",
                 "                ClientCard c = f.SpellZone[i];",
                 "                if (c == null || (c.Type & 0x1000000) == 0) continue;",
@@ -2277,12 +2328,13 @@ namespace WindBotAIEditor.Services
                 "                ClientCard c = f.MonsterZone[i];",
                 "                if (c == null || c.Data == null) continue;",
                 "                if ((c.Type & 0x800000) == 0) continue;              // 엑시즈",
-                "                if (race != 0 && (c.Race & race) == 0) continue;     // 종족 (0 = 무관)",
+                // R17: iceygo ClientCard.Race 는 int(legacy 는 ulong) → C#5 양타깃 공용 안전 캐스팅 (CS0019 방지)
+                "                if (race != 0 && (((ulong)(uint)c.Race) & race) == 0) continue;     // 종족 (0 = 무관)",
                 "                if (theme != 0 && !HasSetcode(c, theme)) continue;   // 테마 (0 = 무관)",
                 "                return true;",
                 "            }",
                 "            return false;"));
-            if (needSetcode) EmitHasSetcodeHelper(sb);
+            if (needSetcode) EmitHasSetcodeHelper(sb, ctx.IsIceygo);
             if (needResistFilter) EmitResistFilterHelper(sb, debugLog, ctx.IsIceygo);
             if (needDisabledFilter) EmitDisabledFilterHelper(sb, debugLog);
             if (needFaceDownFilter || needFaceUpFilter || needEnemyOnlyFilter) EmitFaceFilterHelpers(sb, needFaceDownFilter, needFaceUpFilter, needEnemyOnlyFilter, debugLog);   // 2026-10-30 (B-77 상대만)
@@ -2293,10 +2345,27 @@ namespace WindBotAIEditor.Services
             if (needTheme) EmitThemeHelpers(sb, needThemeMonster);
             if (needThemeExcept) EmitThemeExceptHelpers(sb);   // B-32
             if (needExtraHas) EmitExtraHasHelper(sb);
-            if (needDeckHas) EmitDeckHasHelpers(sb);   // P1-5: hasInDeck / deckCardCount
+            if (needDeckHas) EmitDeckHasHelpers(sb, ctx.IsIceygo);   // P1-5: hasInDeck / deckCardCount (R14b C-1 iceygo 분기)
             if (needMyAct) EmitMyActivatedHelper(sb);
             if (needOppAct) EmitOppActivatedHelper(sb);
             if (needEvents) EmitEventCounters(sb);
+            // R17: rawMembers 전용 래퍼 — Duel.LastChainTargets 는 iceygo 전용(legacy ExecutorBase 에 없음).
+            //   rawMembers 가 CommonGetLastChainTargets(...) 를 쓰고, 직접 선언하지 않은 경우에만 1회 방출한다(중복 선언 0).
+            bool needLastChainTargets = !string.IsNullOrEmpty(p.RawMembers)
+                && Regex.IsMatch(p.RawMembers, @"\bCommonGetLastChainTargets\s*\(")
+                && !Regex.IsMatch(p.RawMembers, @"\bIList\s*<\s*ClientCard\s*>\s+CommonGetLastChainTargets\s*\(");
+            if (needLastChainTargets)
+            {
+                // iceygo Duel.LastChainTargets 는 인스턴스 속성 → static 헬퍼는 CS0120 이므로 인스턴스 메서드로 방출한다.
+                sb.AppendLine("        // R17: rawMembers 전용 래퍼 — Duel.LastChainTargets 는 iceygo 전용(legacy ExecutorBase 에 없음)");
+                sb.AppendLine("        private IList<ClientCard> CommonGetLastChainTargets()");
+                sb.AppendLine("        {");
+                sb.AppendLine(ctx.IsIceygo
+                    ? "            return Duel.LastChainTargets;"
+                    : "            return null;   // legacy: Duel.LastChainTargets 미지원");
+                sb.AppendLine("        }");
+                sb.AppendLine();
+            }
 
             if (needPick)
             {
@@ -3250,6 +3319,8 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("            if (!(" + string.Join(" || ", negs.Select(x => "card.IsCode(" + x + ")").ToArray()) + ")) return false;");
             sb.AppendLine("            if (Duel.CurrentChain == null || Duel.CurrentChain.Count == 0) return false;");
             sb.AppendLine("            ClientCard last = Duel.CurrentChain[Duel.CurrentChain.Count - 1];");
+            sb.AppendLine("            // R15c: 묘지/패/제외 발동(필드 앞면 몬스터가 아님)은 효과 면역 상태가 아니다 → 오판 방지");
+            sb.AppendLine("            if (last == null || last.Controller != 1 || last.Location != CardLocation.MonsterZone || !last.IsFaceup() || last.IsDisabled()) return false;");
             sb.AppendLine("            return IsEffectImmune(last);");
             sb.AppendLine("        }");
             sb.AppendLine();
@@ -3281,7 +3352,8 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("            {");
             sb.AppendLine("                ClientCard c = cards[i];");
             sb.AppendLine("                if (c == null) continue;");
-            sb.AppendLine("                if (IsEffectImmune(c)) continue;");
+            sb.AppendLine("                // R15c (2027-01-01): 상대 필드 앞면 몬스터에만 적용 — 내 카드(Controller 0)/패/덱/엑덱/묘지/제외 카드 무손상");
+            sb.AppendLine("                if (c.Controller == 1 && c.Location == CardLocation.MonsterZone && c.IsFaceup() && !c.IsDisabled() && IsEffectImmune(c)) continue;");
             sb.AppendLine("                keep.Add(c);");
             sb.AppendLine("            }");
             sb.AppendLine("            if (keep.Count < min || keep.Count == 0) return cards;   // 남는 후보가 없으면 원본(최소 선택 보장)");
@@ -3290,6 +3362,183 @@ namespace WindBotAIEditor.Services
             sb.AppendLine("            return keep;");
             sb.AppendLine("        }");
             sb.AppendLine();
+        }
+
+        // =====================================================================================
+        // R15c (2027-01-01): 엔진 영구 업그레이드 ③ ④ 공통 방출
+        //   design: D:\rea-out\_probe\r15c\engine_upgrade_neon_design.md §3 §4
+        //   factpack: D:\rea-out\_probe\r15c\engine_upgrade_factpack.md §3 §4
+        // =====================================================================================
+
+        private static List<int> ExpandImmunityAliases(List<int> ids)
+        {
+            var set = new SortedSet<int>();
+            if (ids != null)
+            {
+                foreach (var id in ids)
+                {
+                    if (id > 0 && id < 500000000) set.Add(id);
+                    foreach (var aid in AliasIds(id))
+                        if (aid > 0 && aid < 500000000) set.Add(aid);
+                }
+            }
+            return set.ToList();
+        }
+
+        private static string JoinIntArray(List<int> ids)
+        {
+            if (ids == null || ids.Count == 0) return "";
+            return string.Join(", ", ids.Select(x => x.ToString()).ToArray());
+        }
+
+        /// <summary>
+        /// R15c ③: 빌드 시 열린 CDB(40개) 텍스트 스캔 결과로 4종 자동 내성 테이블 + 공통 헬퍼를 C#5 로 방출.
+        /// 정적 테이블은 static readonly int[] + Array.BinarySearch (mscorlib 전용 · Android/Mono 안전).
+        /// 헬퍼는 상대 필드 앞면 몬스터(EngineImmBase)만 판정 — 내 필드/패/덱/묘지/제외는 항상 false.
+        /// </summary>
+        private static void EmitEngineAutoImmunity(StringBuilder sb)
+        {
+            var scan = (CardDatabase.Instance != null && CardDatabase.Instance.IsOpen)
+                ? CardDatabase.Instance.ScanAutoImmunities()
+                : new CardDatabase.AutoImmunityScanResult();
+            var full = ExpandImmunityAliases(scan.FullImmune);
+            var nonTarget = ExpandImmunityAliases(scan.NonTargetImmune);
+            var monEff = ExpandImmunityAliases(scan.MonsterEffectImmune);
+            var destroy = ExpandImmunityAliases(scan.DestroyImmune);
+
+            sb.AppendLine();
+            sb.AppendLine("        // ==== R15c 엔진 업그레이드 ③: CDB 텍스트 자동 내성 4종 테이블 (공식 ID self_uncond · 별칭 확장 · 오름차순) ====");
+            sb.AppendLine("        // 열린 CDB texts.desc 스캔: unique " + scan.ScannedCards.ToString() + " · 공식 " + scan.OfficialCards.ToString()
+                + " · AutoFullImmune=" + full.Count.ToString() + " AutoNonTargetImmune=" + nonTarget.Count.ToString()
+                + " AutoMonsterEffectImmune=" + monEff.Count.ToString() + " AutoDestroyImmune=" + destroy.Count.ToString());
+            sb.AppendLine("        private static readonly int[] AutoFullImmune = new int[] { " + JoinIntArray(full) + " };");
+            sb.AppendLine("        private static readonly int[] AutoNonTargetImmune = new int[] { " + JoinIntArray(nonTarget) + " };");
+            sb.AppendLine("        private static readonly int[] AutoMonsterEffectImmune = new int[] { " + JoinIntArray(monEff) + " };");
+            sb.AppendLine("        private static readonly int[] AutoDestroyImmune = new int[] { " + JoinIntArray(destroy) + " };");
+            sb.AppendLine("        private static bool EngineImmBase(ClientCard c)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            return c != null && c.Controller == 1 && c.Location == CardLocation.MonsterZone && c.IsFaceup() && !c.IsDisabled();");
+            sb.AppendLine("        }");
+            sb.AppendLine("        private bool EngineIsFullImmune(ClientCard c)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (!EngineImmBase(c)) return false;");
+            sb.AppendLine("            if (Array.BinarySearch(AutoFullImmune, c.Id) >= 0) return true;");
+            sb.AppendLine("            if (c.IsCode(60465049) && Enemy != null && Bot != null && Enemy.LifePoints <= Bot.LifePoints) return true;   // 사이코 엔드 퍼니셔(조건부)");
+            sb.AppendLine("            return false;");
+            sb.AppendLine("        }");
+            sb.AppendLine("        private bool EngineIsNonTargetImmune(ClientCard c)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (!EngineImmBase(c)) return false;");
+            sb.AppendLine("            if (EngineIsFullImmune(c) || Array.BinarySearch(AutoNonTargetImmune, c.Id) >= 0) return true;");
+            sb.AppendLine("            if (c.IsCode(98127546) || c.IsCode(98127547)) return true;   // 사로스=에레스 쿠르누기아스(필드 앞면 링크몹 실전 가드)");
+            sb.AppendLine("            return false;");
+            sb.AppendLine("        }");
+            sb.AppendLine("        private bool EngineIsMonsterEffectImmune(ClientCard c)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (!EngineImmBase(c)) return false;");
+            sb.AppendLine("            if (EngineIsFullImmune(c) || Array.BinarySearch(AutoMonsterEffectImmune, c.Id) >= 0) return true;");
+            sb.AppendLine("            if (c.HasType(CardType.Synchro) && Enemy != null && Enemy.MonsterZone != null)   // 카오스 앙헬 팀 부여(빛)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                for (int i = 0; i < Enemy.MonsterZone.Length; i++)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    ClientCard m = Enemy.MonsterZone[i];");
+            sb.AppendLine("                    if (EngineImmBase(m) && (m.IsCode(22850702) || m.IsCode(22850703))) return true;");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return false;");
+            sb.AppendLine("        }");
+            sb.AppendLine("        private bool EngineIsDestroyImmune(ClientCard c)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (!EngineImmBase(c)) return false;");
+            sb.AppendLine("            return EngineIsFullImmune(c) || Array.BinarySearch(AutoDestroyImmune, c.Id) >= 0;");
+            sb.AppendLine("        }");
+        }
+
+        /// <summary>
+        /// R15c ④: 런타임 "헛발동 자동 학습" 안전벨트 공통 헬퍼.
+        /// <para>opt-in 카드(NoopBlockCards)가 발동(OnChaining player==0)하면 상대 몬스터존 상태 키를 스냅샷하고,
+        /// OnChainEnd 에서 상태가 그대로면(헛발동) 그 턴 같은 보드 상태의 재발동을 OnPreActivate 에서 veto 한다.
+        /// 상태가 바뀌면 키가 달라져 자동 해제. 모든 상태는 인스턴스 필드(게임/BO3 격리)이고 OnNewTurn 에서 리셋한다.
+        /// legacy OnPreActivate 안에서는 Card/ActivatingCard() 가 이전 카드일 수 있으므로 인자 card 만 사용한다.</para>
+        /// </summary>
+        private static void EmitNoopBeltHelpers(StringBuilder sb, AiProfile p)
+        {
+            var ids = new List<int>();
+            if (p.NoopBlockCards != null)
+            {
+                foreach (var id in p.NoopBlockCards)
+                    if (id > 0 && !ids.Contains(id)) ids.Add(id);
+            }
+            sb.AppendLine();
+            sb.AppendLine("        // ==== R15c 엔진 업그레이드 ④: 런타임 헛발동 자동 학습 안전벨트 (인스턴스 격리 · OnNewTurn 리셋) ====");
+            sb.AppendLine("        //   NoopBlockCards = [" + JoinIntArray(ids) + "] — 비어 있으면 학습 비활성(CheckNoopBelt 즉시 반환)");
+            sb.AppendLine("        private int _nbTurn = -1;");
+            sb.AppendLine("        private int _nbCardId = 0;");
+            sb.AppendLine("        private long _nbBeforeKey = 0;");
+            sb.AppendLine("        private readonly List<string> _nbBlocked = new List<string>();");
+            sb.AppendLine("        private static bool IsNoopBeltCard(int id)");
+            sb.AppendLine("        {");
+            if (ids.Count == 0)
+                sb.AppendLine("            return false;");
+            else
+                sb.AppendLine("            return " + string.Join(" || ", ids.Select(x => "id == " + x.ToString()).ToArray()) + ";");
+            sb.AppendLine("        }");
+            sb.AppendLine("        // B-1: 벨트 대상 카드의 실제 발동 문맥만 학습한다 — 몬스터는 몬스터존, 마법/함정은 필드(마함존)만.");
+            sb.AppendLine("        //   묘지 소생(②)·엔드 페이즈(④) 등 오프필드/엔드페이즈 발동은 ③ 제거 시도와 무관하므로 안전벨트 대상에서 제외.");
+            sb.AppendLine("        private static bool IsNoopBeltContext(ClientCard c)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (c == null || !IsNoopBeltCard(c.Id)) return false;");
+            sb.AppendLine("            if (c.Data != null && (c.Data.Type & 0x1) != 0) return c.Location == CardLocation.MonsterZone;");
+            sb.AppendLine("            return (c.Location & CardLocation.Onfield) != 0;");
+            sb.AppendLine("        }");
+            sb.AppendLine("        private long EngineEnemyMZoneKey()");
+            sb.AppendLine("        {");
+            sb.AppendLine("            long k = 17;");
+            sb.AppendLine("            if (Enemy != null && Enemy.MonsterZone != null)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                for (int i = 0; i < Enemy.MonsterZone.Length; i++)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    ClientCard c = Enemy.MonsterZone[i];");
+            sb.AppendLine("                    k = k * 31 + (c == null ? 0 : ((long)c.Id * 1000003L + (long)c.Sequence * 97L + (long)c.Position * 7L));");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return k;");
+            sb.AppendLine("        }");
+            sb.AppendLine("        private void EngineRecordRemovalAttempt(int cardId)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (cardId <= 0) return;");
+            sb.AppendLine("            _nbTurn = Duel.Turn;");
+            sb.AppendLine("            _nbCardId = cardId;");
+            sb.AppendLine("            _nbBeforeKey = EngineEnemyMZoneKey();");
+            sb.AppendLine("        }");
+            sb.AppendLine("        private bool EngineIsRemovalBlockedThisTurn(int cardId)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (cardId <= 0) return false;");
+            sb.AppendLine("            string key = Duel.Turn.ToString() + \"|\" + cardId.ToString() + \"|\" + EngineEnemyMZoneKey().ToString();");
+            sb.AppendLine("            return _nbBlocked.Contains(key);");
+            sb.AppendLine("        }");
+            sb.AppendLine("        private void EngineResetNoopBelt()");
+            sb.AppendLine("        {");
+            sb.AppendLine("            _nbBlocked.Clear();");
+            sb.AppendLine("            _nbCardId = 0;");
+            sb.AppendLine("            _nbTurn = -1;");
+            sb.AppendLine("        }");
+            sb.AppendLine("        private void CheckNoopBelt()");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (_nbCardId <= 0) return;");
+            sb.AppendLine("            if (_nbTurn != Duel.Turn) { _nbCardId = 0; return; }");
+            sb.AppendLine("            long now = EngineEnemyMZoneKey();");
+            sb.AppendLine("            if (now == _nbBeforeKey)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                string key = Duel.Turn.ToString() + \"|\" + _nbCardId.ToString() + \"|\" + now.ToString();");
+            sb.AppendLine("                if (!_nbBlocked.Contains(key))");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    _nbBlocked.Add(key);");
+            sb.AppendLine("                    LogLine(\"[AI-EDITOR] noop-block card=\" + _nbCardId.ToString() + \" turn=\" + Duel.Turn.ToString());");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            _nbCardId = 0;");
+            sb.AppendLine("        }");
         }
 
         /// <summary>
@@ -3904,20 +4153,28 @@ namespace WindBotAIEditor.Services
             sb.AppendLine();
         }
         /// <summary>테마(아키타입) setcode 판정 헬퍼 생성 (B-14 에서 분리).</summary>
-        private static void EmitHasSetcodeHelper(StringBuilder sb)
+        private static void EmitHasSetcodeHelper(StringBuilder sb, bool iceygo = false)
         {
             sb.AppendLine("        // ---- 테마(아키타입) 판정: ClientCard.Data.Setcode 4슬롯 비교 ----");
             sb.AppendLine("        private static bool HasSetcode(ClientCard c, int code)");
             sb.AppendLine("        {");
             sb.AppendLine("            if (c == null) return false;");
             sb.AppendLine("            if (code == 0) return true;   // 전체(테마 무관)");
-            sb.AppendLine("            if (c.Data == null) return false;");
-            sb.AppendLine("            long sc = c.Data.Setcode;");
-            sb.AppendLine("            if ((sc & 0xFFFF) == code) return true;");
-            sb.AppendLine("            if (((sc >> 16) & 0xFFFF) == code) return true;");
-            sb.AppendLine("            if (((sc >> 32) & 0xFFFF) == code) return true;");
-            sb.AppendLine("            if (((sc >> 48) & 0xFFFF) == code) return true;");
-            sb.AppendLine("            return false;");
+            if (iceygo)
+            {
+                // R14b W-4: iceygo HasSetcode 는 settype/setsubtype 마스크 비교 (원시 16비트 비교는 오판)
+                sb.AppendLine("            return c.HasSetcode(code);");
+            }
+            else
+            {
+                sb.AppendLine("            if (c.Data == null) return false;");
+                sb.AppendLine("            long sc = c.Data.Setcode;");
+                sb.AppendLine("            if ((sc & 0xFFFF) == code) return true;");
+                sb.AppendLine("            if (((sc >> 16) & 0xFFFF) == code) return true;");
+                sb.AppendLine("            if (((sc >> 32) & 0xFFFF) == code) return true;");
+                sb.AppendLine("            if (((sc >> 48) & 0xFFFF) == code) return true;");
+                sb.AppendLine("            return false;");
+            }
             sb.AppendLine("        }");
             sb.AppendLine();
         }
@@ -4144,9 +4401,20 @@ namespace WindBotAIEditor.Services
         /// P1-5: 덱 잔량 조건 헬퍼 — ClientField.Deck 안전 조회(null 허용).
         /// Android Mono ILLink 트리밍 환경에서도 안전한 기본 컬렉션 API 만 사용한다.
         /// </summary>
-        private static void EmitDeckHasHelpers(StringBuilder sb)
+        private static void EmitDeckHasHelpers(StringBuilder sb, bool iceygo = false)
         {
             sb.AppendLine("        // P1-5: 덱에 특정 카드 존재/장수 — ClientField.Deck null 안전 조회");
+            if (iceygo)
+            {
+                // R14b C-1: iceygo 덱 카드는 Id=0 으로 초기화됨 → HasInDeck/GetCardCountInDeck.
+                // DeckTrackingActive 가드로 상대 덱(숨김) 조회 시 CanQueryDeck 에러로그 차단.
+                sb.AppendLine("        private static bool DeckHas(ClientField f, int code)");
+                sb.AppendLine("        { if (f == null || !f.DeckTrackingActive) return false; return f.HasInDeck(code); }");
+                sb.AppendLine("        private static int DeckCardCount(ClientField f, int code)");
+                sb.AppendLine("        { if (f == null || !f.DeckTrackingActive) return 0; return f.GetCardCountInDeck(code); }");
+                sb.AppendLine();
+                return;
+            }
             sb.AppendLine("        private static bool DeckHas(ClientField f, int code)");
             sb.AppendLine("        {");
             sb.AppendLine("            if (f == null) return false;");
@@ -5456,7 +5724,8 @@ sb.AppendLine("                if (!stepAnywhere(cur)) return cur;              
                 "_CanMainPhaseTwo()");
 
             // 4) <var>.Overlays.Count / <var>.Overlays[<idx>] -> 무-LINQ 헬퍼 (iceygo Overlays = IEnumerable<int>)
-            code = Regex.Replace(code, @"\b([A-Za-z_]\w*)\.Overlays\.Count\b", "_OverlayCount($1)");
+            // R14b W-5: `.Overlays.Count()` 메서드 호출 보호 — (?![A-Za-z0-9_(]) 가드
+            code = Regex.Replace(code, @"\b([A-Za-z_]\w*)\.Overlays\.Count\b(?![A-Za-z0-9_(])", "_OverlayCount($1)");
             code = Regex.Replace(code, @"\b([A-Za-z_]\w*)\.Overlays\[([^\]]+)\]", "_OverlayList($1)[$2]");
 
             // 4b) R11 Commit 1: iceygo + 목록형 선택 콜백 존재 시 rawMembers OnBattle → _RawOnBattle 리네임 + 얇은 OnBattle 래퍼

@@ -135,6 +135,9 @@ namespace WindBotAIEditor
             Chk("ChkSameNameAliases", p => p.SameNameAliases, true);
             Chk("ChkShowPreErrata", p => p.ShowPreErrata, false);
 
+            // ── R16 / R15c 엔진 안전장치 (28번째 항목) ──
+            Count("TxtNoopBlock", p => (p.NoopBlockCards ?? new List<int>()).Count);
+
             _settingsMap = list;
             return list;
         }
@@ -290,6 +293,7 @@ namespace WindBotAIEditor
                         else if (d.Name == "TxtNegate") { _profile?.NegateCardIds?.Clear(); UpdateNegateText(); }
                         else if (d.Name == "TxtDestroy") { _profile?.DestroyCardIds?.Clear(); UpdateDestroyCardText(); }
                         else if (d.Name == "TxtTributeGuardExcept") { _profile?.FreePlayTributeGuardExcept?.Clear(); UpdateTributeGuardExceptText(); }
+                        else if (d.Name == "TxtNoopBlock") { _profile?.NoopBlockCards?.Clear(); UpdateNoopBlockText(); }
                         break;
                 }
                 UpdateSettingBadges();

@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 13,
   "engine": "TestRules2",
   "description": "schema v2 — OR 조건 + 소재/릴리스 선택 + 카드별 대상 지정",
   "actions": [

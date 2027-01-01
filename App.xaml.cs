@@ -52,9 +52,33 @@ public partial class App : Application
                     Shutdown(code);
                     return;
 
-                // 배포용 ZIP: --export <봇이름> <out.zip> [<windbotFolder>]
+                // 배포용 ZIP: --export <봇이름> <out.zip> [<windbotFolder>] [--target legacy|iceygo]
                 case "--export":
                     code = RunExport(a);
+                    Shutdown(code);
+                    return;
+
+                // R16 포터블 런타임 자가 점검: --runtime-check [--iceygo-exe <path>] [--json]
+                case "--runtime-check":
+                    code = RunRuntimeCheck(a);
+                    Shutdown(code);
+                    return;
+
+                // R16 dist 번들 검증: --bundle-verify <dist폴더|zip> [--json]
+                case "--bundle-verify":
+                    code = RunBundleVerify(a);
+                    Shutdown(code);
+                    return;
+
+                // R17 런타임 manifest 재빌드: --rebuild-runtime-manifest <runtimeDir>
+                case "--rebuild-runtime-manifest":
+                    code = RunRebuildRuntimeManifest(a);
+                    Shutdown(code);
+                    return;
+
+                // R16 프로필 무손실 왕복 검증(GUI 로드→저장 파이프라인): --roundtrip <rules.json> <out.json>
+                case "--roundtrip":
+                    code = RunRoundTrip(a);
                     Shutdown(code);
                     return;
 
@@ -247,13 +271,19 @@ public partial class App : Application
         Console.WriteLine("  --scaffold <executor.cs> [out.json] [전역CardId소스]  실행기 .cs → rules.json 스캐폴드");
         Console.WriteLine("  --dbinfo <cards.cdb> | --dbscan <windbotFolder>");
         Console.WriteLine("  --decktest                                  덱 저장/재읽기 왕복 검사 (임시 폴더 · 라이브 Decks 미오염)");
-        Console.WriteLine("  --export <봇이름> <out.zip> [<windbotFolder>]  배포용 봇 ZIP");
+        Console.WriteLine("  --export <봇이름> <out.zip> [<windbotFolder>] [--target legacy|iceygo]  배포용 봇 ZIP (iceygo = 포터블 런타임 패키지)");
+        Console.WriteLine("  --runtime-check [--iceygo-exe <path>] [--json]  포터블 iceygo 런타임 자가 점검 (exit 0 정상 / 1 불일치·경고)");
+        Console.WriteLine("  --bundle-verify <dist폴더|zip> [--json]         dist 번들 필수·금지 파일 + manifest MD5 검증");
+        Console.WriteLine("  --rebuild-runtime-manifest <runtimeDir>         런타임 폴더 전체 파일로 manifest.json 재생성 (_src\\*.rules.json 허용)");
+        Console.WriteLine("  --roundtrip <rules.json> <out.json>            GUI 로드→저장 파이프라인 무손실 왕복 검증 (출력은 별도 경로)");
         Console.WriteLine("  --shot <폴더|파일.png> [--size 1560x1000] [--profile x.json]  화면 PNG 저장");
         Console.WriteLine();
         Console.WriteLine("[공통]");
-        Console.WriteLine("  --target legacy|iceygo   빌드 대상 런타임 (기본 legacy) — --gen/--check/--build/--validate");
+        Console.WriteLine("  --target legacy|iceygo   빌드 대상 런타임 (기본 legacy) — --gen/--check/--build/--validate/--export");
         Console.WriteLine("  --iceygo-exe <path>      --target iceygo 의 WindBot.exe 직접 참조 경로 (또는 WINDBOT_ICEYGO_EXE)");
-        Console.WriteLine("  --out-dir <dir>          --target iceygo 출력 디렉토리 (기본: <iceygo exe 폴더>\\Executors)");
+        Console.WriteLine("  --out-dir <dir>          출력 디렉토리 (iceygo 기본: <iceygo exe 폴더>\\Executors · legacy 도 격리 빌드에 사용 가능)");
+        Console.WriteLine("  --cdb-root <폴더|cdb>    읽기 전용 CDB 경로 우선순위 최상위 (--check/--build/--gen/--analyze-deck)");
+        Console.WriteLine("  --json                   --runtime-check / --bundle-verify 출력을 JSON 으로");
         Console.WriteLine("  --help, -h       이 도움말");
         Console.WriteLine("  --version, -v    앱 버전/스키마 버전");
         Console.WriteLine();
@@ -336,7 +366,14 @@ public partial class App : Application
                 ("settingsSearch B-66", mw => mw.VerifySettingsSearchUi()),
                 ("settingBadges B-67", mw => mw.VerifySettingBadgesUi()),
                 ("profileJsonGuard B-68", mw => mw.VerifyProfileJsonGuardUi()),
-                ("b24 B-24 prerelease", mw => mw.VerifyB24Ui())
+                ("b24 B-24 prerelease", mw => mw.VerifyB24Ui()),
+                // R16 신규 4종 (기존 36 + 신규 4 = 40)
+                ("noopBlock R16", mw => mw.VerifyNoopBlockUi()),
+                ("sideboard R16", mw => mw.VerifySideboardUi()),
+                ("runtimeTarget R16", mw => mw.VerifyRuntimeTargetUi()),
+                ("autoImmunity R16", mw => mw.VerifyAutoImmunityUi()),
+                // R17 신규 1종 (기존 40 + 신규 1 = 41)
+                ("profilePicker R17", mw => mw.VerifyProfilePickerUi())
             };
 
             var selected = string.IsNullOrWhiteSpace(only)
@@ -377,15 +414,16 @@ public partial class App : Application
                               " ruleSubTabsOk=" + (w.RuleSubTabsOk ? "OK" : "NG") +
                               " deckTab=" + (w.HasMainTab("덱") ? "OK" : "NG") +
                               " settingsTab=" + (w.HasMainTab("⚙ AI 설정") ? "OK" : "NG") +
-                              " settingsCollapsed=" + (w.SettingsCollapsedByDefault ? "True" : "False") +
+                              " runtimeTab=" + (w.HasMainTab("런타임 · 검증 · 배포") ? "OK" : "NG") +
                               " controls=" + w.LayoutControlsFound + "/" + w.LayoutControlsChecked +
                               " minSize=" + w.MinWidth + "x" + w.MinHeight +
                               " routeSets=" + w.RouteSetCount(false) + "/" + w.RouteSetCount(true) +
                               " routeSteps=" + w.RouteStepCount(false) + "/" + w.RouteStepCount(true));
             Console.WriteLine("layout(min " + w.MinWidth + "x" + w.MinHeight + ") " + w.LayoutMetrics);
-            Console.WriteLine("settings collapsedCardH=" + Math.Round(w.SettingsCollapsedHeight) +
-                              " expandedCardH=" + Math.Round(w.SettingsExpandedHeight) +
+            Console.WriteLine("settings expandedCardH=" + Math.Round(w.SettingsExpandedHeight) +
                               " (1100x700) ruleTabsH=" + Math.Round(w.RuleTabsHeight));
+            Console.WriteLine("r16 " + w.R16Metrics);
+            Console.WriteLine("r17 " + w.R17Metrics);
             Console.WriteLine("routeListH=" + Math.Round(w.RouteListHeight) + " stepsH=" + Math.Round(w.StepsHeight) +
                               " (1100x700) / routeListH=" + Math.Round(w.RouteListHeightDefault) +
                               " stepsH=" + Math.Round(w.StepsHeightDefault) + " (1560x1000)");
@@ -1020,12 +1058,27 @@ public partial class App : Application
             var root = !string.IsNullOrWhiteSpace(rootArg) ? Path.GetFullPath(rootArg!) : (AppSettings.Load().EdoproPath ?? "");
             var windbot = Path.Combine(root, "WindBot");
             if (!Directory.Exists(windbot) && Directory.Exists(root) && File.Exists(Path.Combine(root, "WindBot.exe"))) windbot = root;
+            if (!Directory.Exists(windbot) && target == BuildTarget.Iceygo)
+            {
+                // R16: 포터블/클린 환경 — 전용 런타임(iceygo exe 폴더)을 프로젝트 루트로 사용한다 (EDOPro WindBot 폴더 불필요)
+                var iceExe = PluginBuilder.ResolveIceygoExe(null, iceygoExe);
+                if (!string.IsNullOrWhiteSpace(iceExe) && File.Exists(iceExe))
+                {
+                    var d = Path.GetDirectoryName(Path.GetFullPath(iceExe!));
+                    if (!string.IsNullOrWhiteSpace(d) && Directory.Exists(d)) windbot = d!;
+                }
+                else if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
+                {
+                    windbot = root;   // 프로젝트 루트를 그대로 cwd/루트로 (검증기는 ExecutorBase.dll 을 보지 않는다)
+                }
+            }
             if (!Directory.Exists(windbot)) { Console.Error.WriteLine("WindBot 폴더 없음: " + windbot); return 2; }
-            var project = new WindBotProject(windbot);
+            var project = new WindBotProject(windbot) { Target = target };
 
-            var cdbCount = EnsureCardDatabase(windbot, cdbRootArg);
+            var cdbCount = EnsureCardDatabase(project.Target == BuildTarget.Legacy ? windbot : null, cdbRootArg);
             WarnIfNoCdb(cdbCount);
-            Console.WriteLine("CDB " + cdbCount + " aliases=" + CardDatabase.Instance.AliasGroupCount);
+            Console.WriteLine("CDB " + cdbCount + " aliases=" + CardDatabase.Instance.AliasGroupCount +
+                              (LastCdbSource != null ? " source=" + LastCdbSource.Label : ""));
 
             var cls = RuleCodeGen.ClassName(p.Engine);
             var src = RuleCodeGen.Generate(p, target);
@@ -1119,10 +1172,11 @@ public partial class App : Application
         try
         {
             var target = BuildTarget.Legacy;
-            string? iceygoExe = null, outDir = null;
+            string? iceygoExe = null, outDir = null, cdbRootArg = null;
             var pos = new List<string>();
             for (var i = 1; i < args.Length; i++)
             {
+                if (string.Equals(args[i], "--cdb-root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { cdbRootArg = args[++i]; continue; }
                 if (TryParseTargetFlag(args, ref i, ref target, ref iceygoExe, ref outDir)) continue;
                 if (args[i].StartsWith("--", StringComparison.Ordinal))
                 {
@@ -1131,7 +1185,7 @@ public partial class App : Application
                 }
                 pos.Add(args[i]);
             }
-            if (pos.Count < 2) return UsageError("--gen <profile.json> <out.cs> [<windbotFolder>] [--target legacy|iceygo]");
+            if (pos.Count < 2) return UsageError("--gen <profile.json> <out.cs> [<windbotFolder>] [--target legacy|iceygo] [--cdb-root <폴더|cdb>]");
             var profilePath = Path.GetFullPath(pos[0]);
             var outPath = Path.GetFullPath(pos[1]);
             if (!File.Exists(profilePath)) { Console.Error.WriteLine("파일 없음: " + profilePath); return 2; }
@@ -1141,12 +1195,13 @@ public partial class App : Application
                 Console.Error.WriteLine("RULES FORMAT ERROR: " + guardErr + " (" + profilePath + ")");
                 return 5;
             }
-            // B-12: --gen 도 별칭을 해석한다 (EDOPro 경로는 3번째 인자 → 없으면 저장된 설정)
-            var cdb = EnsureCardDatabase(pos.Count >= 3 ? Path.GetFullPath(pos[2]) : null);
+            // B-12: --gen 도 별칭을 해석한다 (EDOPro 경로는 3번째 인자 → 없으면 저장된 설정/번들 CDB)
+            var cdb = EnsureCardDatabase(pos.Count >= 3 ? Path.GetFullPath(pos[2]) : null, cdbRootArg);
             WarnIfNoCdb(cdb);
             var src = RuleCodeGen.Generate(profile, target);
             foreach (var w in RuleCodeGen.Warnings) Console.WriteLine("WARN " + w);
-            Console.WriteLine("CDB " + cdb + " aliases=" + CardDatabase.Instance.AliasGroupCount);
+            Console.WriteLine("CDB " + cdb + " aliases=" + CardDatabase.Instance.AliasGroupCount +
+                              (LastCdbSource != null ? " source=" + LastCdbSource.Label : ""));
             if (target == BuildTarget.Iceygo) Console.WriteLine("target=iceygo");
             var dir = Path.GetDirectoryName(outPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -1165,38 +1220,20 @@ public partial class App : Application
     /// 헤드리스 코드젠이 같은 이름 카드 별칭(B-12)을 해석할 수 있도록 카드 DB 를 연다 (읽기 전용).
     /// 이미 열려 있으면 그대로 쓴다. 반환값 = 열린 cdb 수 (0 = 못 열었음 → 별칭은 자기 자신만).
     /// </summary>
+    /// <summary>마지막으로 해석한 CDB 출처 (진단용 — run/gen 출력에 사용).</summary>
+    private static RuntimeLocator.CdbSource? LastCdbSource { get; set; }
+
     private static int EnsureCardDatabase(string? windBotRoot, string? cdbRoot = null)
     {
         if (CardDatabase.Instance.IsOpen) return CardDatabase.Instance.Paths.Count;
         try
         {
-            var candidates = new List<string>();
-            // P1-3: --cdb-root <폴더|cdb파일> — 격리된 WindBot 사본에서도 실제 cdb 를 연결한다
-            if (!string.IsNullOrWhiteSpace(cdbRoot))
-            {
-                var cr = Path.GetFullPath(cdbRoot);
-                if (File.Exists(cr)) candidates.Add(cr);
-                else if (Directory.Exists(cr))
-                {
-                    candidates.AddRange(Directory.EnumerateFiles(cr, "*.cdb",
-                        new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
-                        .OrderBy(x => x));
-                }
-            }
-            if (candidates.Count == 0)
-            {
-                var root = windBotRoot;
-                if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
-                {
-                    var edopro = AppSettings.Load().EdoproPath;
-                    if (string.IsNullOrWhiteSpace(edopro) || !Directory.Exists(edopro)) return 0;
-                    root = Directory.Exists(Path.Combine(edopro, "WindBot")) ? Path.Combine(edopro, "WindBot") : edopro;
-                }
-                candidates.AddRange(CardDatabase.FindCandidates(root!));
-            }
-            candidates = candidates.Distinct(StringComparer.OrdinalIgnoreCase).Where(File.Exists).ToList();
-            if (candidates.Count == 0) return 0;
-            CardDatabase.Instance.OpenMany(candidates);
+            // R16 CDB 해석 정본: ① CLI --cdb-root ② 번들(cdb\*.cdb, runtime\windbot-iceygo\cards.cdb)
+            // ③ 기존 EDOPro 설치본(repositories\**\*.cdb, expansions\*.cdb) ④ 안전 폴백(0개)
+            var src = RuntimeLocator.ResolveCdbSources(windBotRoot, cdbRoot);
+            LastCdbSource = src;
+            if (!src.IsOpen) return 0;
+            CardDatabase.Instance.OpenMany(src.Files);
             return CardDatabase.Instance.Paths.Count;
         }
         catch { return 0; }
@@ -1206,22 +1243,58 @@ public partial class App : Application
     {
         try
         {
-            if (args.Length < 3) return UsageError("--export <봇이름> <out.zip> [<windbotFolder>]");
-            var botName = args[1];
-            var outZip = Path.GetFullPath(args[2]);
-            var root = args.Length >= 4 ? Path.GetFullPath(args[3]) : Path.GetFullPath(".");
-            var project = new WindBotProject(root);
-            var bots = project.LoadBots();
+            var target = BuildTarget.Legacy;
+            string? iceygoExe = null, outDir = null;
+            var pos = new List<string>();
+            for (var i = 1; i < args.Length; i++)
+            {
+                if (TryParseTargetFlag(args, ref i, ref target, ref iceygoExe, ref outDir)) continue;
+                if (args[i].StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --export 옵션: " + args[i]);
+                    return 2;
+                }
+                pos.Add(args[i]);
+            }
+            if (pos.Count < 2) return UsageError("--export <봇이름> <out.zip> [<windbotFolder>] [--target legacy|iceygo]");
+            var botName = pos[0];
+            var outZip = Path.GetFullPath(pos[1]);
+            var root = pos.Count >= 3 ? Path.GetFullPath(pos[2]) : Path.GetFullPath(".");
+            var portable = target == BuildTarget.Iceygo;
+            if (portable && pos.Count < 3)
+            {
+                var rt = RuntimeLocator.ResolveIceygoRuntimeDir(iceygoExe);
+                if (!string.IsNullOrWhiteSpace(rt) && Directory.Exists(rt)) root = rt!;
+            }
+            var project = new WindBotProject(root) { Target = target };
+            if (!Directory.Exists(root)) { Console.Error.WriteLine("폴더 없음: " + root); return 2; }
+
+            List<BotEntry> bots;
+            if (File.Exists(project.BotsJson))
+            {
+                try { bots = project.LoadBots(); }
+                catch { bots = new List<BotEntry>(); }
+            }
+            else bots = new List<BotEntry>();
+
             var bot = bots.FirstOrDefault(b => string.Equals(b.Name, botName, StringComparison.OrdinalIgnoreCase))
                       ?? bots.FirstOrDefault(b => string.Equals(b.Deck, botName, StringComparison.OrdinalIgnoreCase));
+            if (bot == null && portable)
+            {
+                // 포터블 런타임에는 bots.json 이 없다 — 봇 이름 = 엔진/덱 이름으로 직접 내보낸다
+                var engineName = SideboardRulesService.DeckShortName(botName);
+                bot = new BotEntry { Name = botName, Deck = engineName, Difficulty = 3, MasterRules = new List<int> { 5 } };
+            }
             if (bot == null) { Console.Error.WriteLine("봇을 찾지 못했습니다: " + botName); return 2; }
 
             var stale = BotPackageExporter.StaleWarning(project, bot);
             if (stale.Length > 0) Console.WriteLine("WARN " + stale);
 
-            var res = BotPackageExporter.Export(project, bot, outZip);
+            var res = portable
+                ? BotPackageExporter.ExportPortable(project, bot, outZip)
+                : BotPackageExporter.Export(project, bot, outZip);
             if (!res.Ok) { Console.Error.WriteLine("FAILED " + res.Error); return 1; }
-            Console.WriteLine("OK " + res.ZipPath);
+            Console.WriteLine("OK " + res.ZipPath + (portable ? " (mode=iceygo-portable)" : " (mode=legacy)"));
             foreach (var f in res.Files) Console.WriteLine("  " + f);
             return 0;
         }
@@ -1229,6 +1302,180 @@ public partial class App : Application
         {
             Console.Error.WriteLine("ERROR " + ex.Message);
             return 3;
+        }
+    }
+
+    // ================= R16 신규 CLI: --runtime-check / --bundle-verify =================
+
+    private static int RunRuntimeCheck(string[] args)
+    {
+        try
+        {
+            string? iceExe = null;
+            var json = false;
+            for (var i = 1; i < args.Length; i++)
+            {
+                var a = args[i];
+                if (string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase)) { json = true; continue; }
+                if (string.Equals(a, "--iceygo-exe", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { iceExe = args[++i]; continue; }
+                if (a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --runtime-check 옵션: " + a);
+                    return 2;
+                }
+            }
+            var res = RuntimeCheckService.RuntimeCheck(iceExe);
+            if (json)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    ok = res.Ok,
+                    runtimeDir = res.RuntimeDir,
+                    exePath = res.ExePath,
+                    failCount = res.FailCount,
+                    warnCount = res.WarnCount,
+                    items = res.Items.Select(x => new { name = x.Name, status = x.Status, detail = x.Detail }).ToArray()
+                }, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            }
+            else
+            {
+                Console.WriteLine("RUNTIME-CHECK " + res.ExitLabel + " dir=" + res.RuntimeDir);
+                foreach (var it in res.Items)
+                    Console.WriteLine("  [" + it.Status.ToUpperInvariant() + "] " + it.Name + " — " + it.Detail);
+            }
+            return res.Ok ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("RUNTIME-CHECK ERROR " + ex.Message);
+            return 2;
+        }
+    }
+
+    private static int RunRoundTrip(string[] args)
+    {
+        try
+        {
+            if (args.Length < 3) return UsageError("--roundtrip <rules.json> <out.json>");
+            var input = Path.GetFullPath(args[1]);
+            var output = Path.GetFullPath(args[2]);
+            if (!File.Exists(input)) { Console.Error.WriteLine("파일 없음: " + input); return 2; }
+            if (string.Equals(input, output, StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine("입력과 출력 경로가 같습니다 — 실서비스 파일 보호를 위해 거부합니다");
+                return 2;
+            }
+            var w = CreateMainWindow(headless: true);
+            if (!w.LoadProfileFile(input)) { Console.Error.WriteLine("ROUNDTRIP LOAD_FAILED " + input); return 1; }
+            if (!w.SaveProfileToPath(output, out var err)) { Console.Error.WriteLine("ROUNDTRIP SAVE_FAILED " + err); return 1; }
+            Console.WriteLine("ROUNDTRIP OK " + input + " -> " + output);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("ROUNDTRIP ERROR " + ex.Message);
+            return 3;
+        }
+    }
+
+    private static int RunBundleVerify(string[] args)
+    {
+        try
+        {
+            string? target = null;
+            var json = false;
+            for (var i = 1; i < args.Length; i++)
+            {
+                var a = args[i];
+                if (string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase)) { json = true; continue; }
+                if (a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --bundle-verify 옵션: " + a);
+                    return 2;
+                }
+                target ??= a;
+            }
+            if (string.IsNullOrWhiteSpace(target)) return UsageError("--bundle-verify <dist폴더|zip> [--json]");
+            var res = RuntimeCheckService.BundleVerify(target);
+
+            if (json)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    ok = res.Ok,
+                    target = res.Target,
+                    problems = res.Problems.ToArray(),
+                    info = res.Info.ToArray()
+                }, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            }
+            else
+            {
+                Console.WriteLine("BUNDLE-VERIFY " + (res.Ok ? "OK" : "FAIL " + res.Problems.Count) + " " + res.Target);
+                foreach (var i0 in res.Info) Console.WriteLine("  info: " + i0);
+                foreach (var p in res.Problems) Console.WriteLine("  PROBLEM: " + p);
+            }
+            return res.Ok ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("BUNDLE-VERIFY ERROR " + ex.Message);
+            return 2;
+        }
+    }
+
+    /// <summary>
+    /// R17: `--rebuild-runtime-manifest &lt;runtimeDir&gt;` — 런타임 폴더의 모든 파일(manifest.json 제외)로
+    /// manifest.json 을 다시 만든다. 금지 패턴(.bak*/.pdb/.log/.build.json/.cs …)은 건너뛰고 경고하며 exit 1.
+    /// </summary>
+    private static int RunRebuildRuntimeManifest(string[] args)
+    {
+        try
+        {
+            string? dirArg = null;
+            for (var i = 1; i < args.Length; i++)
+            {
+                var a = args[i];
+                if (a.StartsWith("--", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine("알 수 없는 --rebuild-runtime-manifest 옵션: " + a);
+                    return 2;
+                }
+                if (dirArg != null) { Console.Error.WriteLine("인자가 너무 많습니다: " + a); return 2; }
+                dirArg = a;
+            }
+            if (string.IsNullOrWhiteSpace(dirArg))
+            {
+                dirArg = RuntimeLocator.ResolveIceygoRuntimeDir();
+                if (string.IsNullOrWhiteSpace(dirArg)) return UsageError("--rebuild-runtime-manifest <runtimeDir>");
+            }
+            var runtimeDir = Path.GetFullPath(dirArg!);
+            if (!Directory.Exists(runtimeDir)) { Console.Error.WriteLine("런타임 폴더 없음: " + runtimeDir); return 2; }
+            var root = runtimeDir.TrimEnd('\\', '/');
+            var rels = new List<string>();
+            var skipped = new List<string>();
+            foreach (var f in Directory.GetFiles(runtimeDir, "*", SearchOption.AllDirectories))
+            {
+                var rel = f.Substring(root.Length + 1).Replace('\\', '/');
+                if (string.Equals(rel, "manifest.json", StringComparison.OrdinalIgnoreCase)) continue;
+                if (RuntimeCheckService.IsForbiddenBundlePath(rel, out var why))
+                {
+                    skipped.Add(rel + " (" + why + ")");
+                    continue;
+                }
+                rels.Add(rel);
+            }
+            rels.Sort(StringComparer.OrdinalIgnoreCase);
+            var manifest = RuntimeCheckService.BuildManifest(runtimeDir, rels);
+            RuntimeCheckService.WriteManifest(runtimeDir, manifest);
+            Console.WriteLine("REBUILD-RUNTIME-MANIFEST " + (skipped.Count == 0 ? "OK" : "WARN") + " dir=" + runtimeDir);
+            Console.WriteLine("  files=" + manifest.Files.Count + " builtAt=" + manifest.BuiltAt + " skippedForbidden=" + skipped.Count);
+            foreach (var s in skipped) Console.WriteLine("  SKIPPED(forbidden): " + s);
+            return skipped.Count == 0 ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("REBUILD-RUNTIME-MANIFEST ERROR " + ex.Message);
+            return 2;
         }
     }
 
@@ -1273,14 +1520,21 @@ public partial class App : Application
             string root = !string.IsNullOrWhiteSpace(rootArg)
                 ? Path.GetFullPath(rootArg!)
                 : (Path.GetDirectoryName(profilePath) ?? ".");
-            var project = new WindBotProject(root);
+            if (target == BuildTarget.Iceygo && string.IsNullOrWhiteSpace(rootArg))
+            {
+                // R16: 포터블 런타임(iceygo exe 폴더)이 있으면 그 폴더를 프로젝트 루트로 기본 사용
+                var rt = RuntimeLocator.ResolveIceygoRuntimeDir(iceygoExe);
+                if (!string.IsNullOrWhiteSpace(rt) && Directory.Exists(rt)) root = rt!;
+            }
+            var project = new WindBotProject(root) { Target = target };
 
             // B-12: 같은 이름 카드 별칭을 해석하려면 cdb 가 필요하다 (읽기 전용) + P1-3 --cdb-root
-            var cdb = EnsureCardDatabase(project.Root, cdbRootArg);
+            var cdb = EnsureCardDatabase(project.Target == BuildTarget.Legacy ? project.Root : null, cdbRootArg);
             WarnIfNoCdb(cdb);
             var source = RuleCodeGen.Generate(profile, target);
             foreach (var w in RuleCodeGen.Warnings) Console.WriteLine("WARN " + w);
-            Console.WriteLine("CDB " + cdb + " aliases=" + CardDatabase.Instance.AliasGroupCount);
+            Console.WriteLine("CDB " + cdb + " aliases=" + CardDatabase.Instance.AliasGroupCount +
+                              (LastCdbSource != null ? " source=" + LastCdbSource.Label : ""));
             if (target == BuildTarget.Iceygo) Console.WriteLine("target=iceygo");
             var cls = RuleCodeGen.ClassName(profile.Engine);
 

@@ -12,6 +12,14 @@ namespace WindBotAIEditor.Services
         /// <summary>다크 모드 사용 여부</summary>
         public bool DarkMode { get; set; }
 
+        /// <summary>R16: "PortableIceygo" | "LegacyEdopro" (미설정이면 앱 옆 runtime\windbot-iceygo 존재 여부로 자동 결정).</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? RuntimeMode { get; set; }
+
+        /// <summary>R16: 사용자가 지정한 iceygo WindBot.exe(또는 런타임 폴더) 경로 — 선택.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? IceygoRuntimePath { get; set; }
+
         private static string Dir =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WindBotAIEditor");
 

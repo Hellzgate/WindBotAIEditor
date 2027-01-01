@@ -56,8 +56,10 @@ namespace WindBotAIEditor
             try
             {
                 var p = _profile ?? CurrentProfile();
-                var src = RuleCodeGen.Generate(p);
-                return CSharp5Verifier.Verify(_project, src, RuleCodeGen.ClassName(p.Engine));
+                var target = CurrentBuildTarget;
+                var src = RuleCodeGen.Generate(p, target);
+                return CSharp5Verifier.Verify(_project, src, RuleCodeGen.ClassName(p.Engine), target,
+                    target == BuildTarget.Iceygo ? RuntimeLocator.ResolveIceygoExe() : null);
             }
             catch (Exception ex)
             {
@@ -69,12 +71,13 @@ namespace WindBotAIEditor
         }
 
         /// <summary>2026-11-02: 빌드 **전에** C#5 검증 — 실패하면 DLL 을 건드리지 않고 진단만 보여준다.</summary>
-        private bool PreBuildVerify(AiProfile p, string source, out string report)
+        private bool PreBuildVerify(AiProfile p, string source, out string report, BuildTarget target = BuildTarget.Legacy)
         {
             report = "";
             try
             {
-                var r = CSharp5Verifier.Verify(_project, source, RuleCodeGen.ClassName(p.Engine));
+                var r = CSharp5Verifier.Verify(_project, source, RuleCodeGen.ClassName(p.Engine), target,
+                    target == BuildTarget.Iceygo ? RuntimeLocator.ResolveIceygoExe() : null);
                 var bad = CSharp5Verifier.ScanForbiddenApis(source);
                 var sb = new System.Text.StringBuilder();
                 if (!r.Ok)
@@ -157,7 +160,7 @@ namespace WindBotAIEditor
             try
             {
                 CommitGrids();
-                var src = RuleCodeGen.Generate(_profile);
+                var src = RuleCodeGen.Generate(_profile, CurrentBuildTarget);
                 var w = new GeneratedCodeWindow("⑤ 생성 코드 — 루트 선택/조건", src, "private void SelectRouteFirst") { Owner = this };
                 w.ShowDialog();
             }

@@ -68,5 +68,63 @@ namespace WindBotAIEditor
         }
 
         private void OnClose(object sender, RoutedEventArgs e) { DialogResult = false; }
+
+        /// <summary>R15c: TryCustomSelectCard 4인자 메서드 뼈대 (rawMembers 에 선언하면 SelectCard 최상단 훅으로 승격).</summary>
+        public const string Snippet4 =
+            "// R15c 단일 커스텀 선택 훅 (4인자) — null 을 반환하면 아래 기본 규칙/필터로 폴백합니다\n" +
+            "private IList<ClientCard> TryCustomSelectCard(IList<ClientCard> cards, int min, int max, int hint)\n" +
+            "{\n" +
+            "    if (cards == null) return null;\n" +
+            "    // for (int i = 0; i < cards.Count; i++)\n" +
+            "    // {\n" +
+            "    //     if (cards[i].IsCode(12345678))\n" +
+            "    //     {\n" +
+            "    //         IList<ClientCard> picked = new List<ClientCard>();\n" +
+            "    //         picked.Add(cards[i]);\n" +
+            "    //         return picked;\n" +
+            "    //     }\n" +
+            "    // }\n" +
+            "    return null;\n" +
+            "}\n";
+
+        /// <summary>R15c: TryCustomSelectCard 5인자(cancelable 포함) 메서드 뼈대.</summary>
+        public const string Snippet5 =
+            "// R15c 단일 커스텀 선택 훅 (5인자, cancelable 포함) — null 을 반환하면 기본 규칙/필터로 폴백합니다\n" +
+            "private IList<ClientCard> TryCustomSelectCard(IList<ClientCard> cards, int min, int max, int hint, bool cancelable)\n" +
+            "{\n" +
+            "    if (cards == null) return null;\n" +
+            "    // cancelable && 0장 반환 = 선택 취소 (-1 응답 — 코스트 미지불)\n" +
+            "    // for (int i = 0; i < cards.Count; i++)\n" +
+            "    // {\n" +
+            "    //     if (cards[i].IsCode(12345678))\n" +
+            "    //     {\n" +
+            "    //         IList<ClientCard> picked = new List<ClientCard>();\n" +
+            "    //         picked.Add(cards[i]);\n" +
+            "    //         return picked;\n" +
+            "    //     }\n" +
+            "    // }\n" +
+            "    return null;\n" +
+            "}\n";
+
+        private void InsertSnippet(string snippet)
+        {
+            if (TxtBody == null) return;
+            var text = TxtBody.Text ?? "";
+            var pos = TxtBody.SelectionStart;
+            if (pos < 0 || pos > text.Length) pos = text.Length;
+            var before = text.Substring(0, pos);
+            var after = text.Substring(pos);
+            var prefix = before.Length == 0 || before.EndsWith("\n") ? "" : "\n";
+            var insert = prefix + snippet;
+            TxtBody.Text = before + insert + after;
+            TxtBody.SelectionStart = pos + insert.Length;
+            TxtBody.SelectionLength = 0;
+            TxtBody.Focus();
+            if (BtnSave != null) BtnSave.IsEnabled = false;
+            SetState("스니펫을 삽입했습니다 — [검증 (C#5)] 후 저장하세요", "#A0A4AA");
+        }
+
+        private void OnInsertSnippet4(object sender, RoutedEventArgs e) => InsertSnippet(Snippet4);
+        private void OnInsertSnippet5(object sender, RoutedEventArgs e) => InsertSnippet(Snippet5);
     }
 }

@@ -1,0 +1,144 @@
+<UserControl x:Class="WindBotAIEditor.Controls.SideboardPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:WindBotAIEditor.Controls"
+             FontSize="13">
+    <UserControl.Resources>
+        <local:CardIdNameConverter x:Key="CardNameConv"/>
+    </UserControl.Resources>
+    <Grid Margin="6">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 상단 툴바: 대상 파일 + 저장/검증/규칙 편집 -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+            <WrapPanel DockPanel.Dock="Right">
+                <Button x:Name="BtnSideLoad" Content="사이드 불러오기" Click="OnLoadClick"
+                        ToolTip="Sides\&lt;덱이름&gt;.json 을 디스크에서 다시 읽습니다"/>
+                <Button x:Name="BtnSideSave" Content="사이드 저장" Margin="6,0,0,0" FontWeight="Bold" Click="OnSaveClick"
+                        ToolTip="원자적 저장(.tmp → 교체) + 직전 파일을 _backup\&lt;시각&gt;\ 에 자동 백업"/>
+                <Button x:Name="BtnSideValidate" Content="덱 대비 검증" Margin="6,0,0,0" Click="OnValidateClick"
+                        ToolTip="현재 .ydk 기준 4대 무결성(out 보유 · in 보유 · 타입 일치/장수 보존 · raw ID) 검사"/>
+                <Button x:Name="BtnSideAdd" Content="규칙 추가" Margin="10,0,0,0" Click="OnAddRule"/>
+                <Button x:Name="BtnSideDup" Content="복제" Margin="4,0,0,0" Click="OnDuplicateRule"/>
+                <Button x:Name="BtnSideDel" Content="삭제" Margin="4,0,0,0" Click="OnDeleteRule"/>
+                <Button x:Name="BtnSideUp" Content="▲" Margin="4,0,0,0" MinWidth="30" Click="OnMoveUp"
+                        ToolTip="위로 (위에서부터 첫 매치 1개만 적용되므로 순서가 중요합니다)"/>
+                <Button x:Name="BtnSideDown" Content="▼" Margin="4,0,0,0" MinWidth="30" Click="OnMoveDown" ToolTip="아래로"/>
+            </WrapPanel>
+            <TextBlock x:Name="TxtSidePath" VerticalAlignment="Center" Foreground="{DynamicResource SubtleFg}"
+                       FontSize="11.5" TextTrimming="CharacterEllipsis"
+                       Text="Sides\&lt;덱이름&gt;.json — 덱을 열면 경로가 표시됩니다"/>
+        </DockPanel>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="270" MinWidth="220"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 좌측: 규칙 목록 -->
+            <Border Grid.Column="0" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderBrush2}"
+                    BorderThickness="1" CornerRadius="5" Padding="6">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                        <CheckBox x:Name="ChkSideEnabled" Content="사이딩 활성 (enabled)" IsChecked="True"
+                                  VerticalAlignment="Center" Checked="OnEnabledChanged" Unchecked="OnEnabledChanged"
+                                  ToolTip="끄면 엔진이 이 파일을 읽어도 항상 no-change 로 동작합니다"/>
+                    </DockPanel>
+                    <TextBlock DockPanel.Dock="Bottom" Margin="0,4,0,0" FontSize="11" TextWrapping="Wrap"
+                               Foreground="{DynamicResource HintFg}"
+                               Text="위에서부터 첫 매치 1개만 적용 · 미매치 시 no-change · 스왑 1건이라도 실패하면 규칙 전체 거부"/>
+                    <ListBox x:Name="ListSideRules" MinHeight="120" SelectionChanged="OnRuleSelected"
+                             DisplayMemberPath="Display"
+                             ToolTip="규칙 목록 — 선택하면 오른쪽에서 조건과 스왑을 편집합니다"/>
+                </DockPanel>
+            </Border>
+
+            <!-- 우측: 조건 + 교체 + 실시간 검증 -->
+            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel>
+                    <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderBrush2}"
+                            BorderThickness="1" CornerRadius="5" Padding="8,6">
+                        <StackPanel>
+                            <TextBlock Text="조건 (when)" FontWeight="Bold" Margin="0,0,0,4"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <TextBlock Text="규칙 id" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBox x:Name="TxtSideRuleId" Width="260" Padding="4,2" TextChanged="OnRuleFieldChanged"
+                                         ToolTip="규칙 식별자 — 로그 [side] apply rule=… 에 표시됩니다"/>
+                                <TextBlock x:Name="TxtSideRuleIndex" Margin="10,0,0,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource SubtleFg}" FontSize="11"/>
+                            </StackPanel>
+                            <WrapPanel Margin="0,2,0,4">
+                                <TextBlock Text="다음 듀얼" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
+                                <CheckBox x:Name="ChkSideG2" Content="G2" Margin="0,0,8,0" Checked="OnRuleFieldChanged" Unchecked="OnRuleFieldChanged"/>
+                                <CheckBox x:Name="ChkSideG3" Content="G3" Margin="0,0,14,0" Checked="OnRuleFieldChanged" Unchecked="OnRuleFieldChanged"/>
+                                <TextBlock Text="직전 결과" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
+                                <CheckBox x:Name="ChkSideWin" Content="Win (승)" Margin="0,0,8,0" Checked="OnRuleFieldChanged" Unchecked="OnRuleFieldChanged"/>
+                                <CheckBox x:Name="ChkSideLose" Content="Lose (패)" Margin="0,0,8,0" Checked="OnRuleFieldChanged" Unchecked="OnRuleFieldChanged"/>
+                                <CheckBox x:Name="ChkSideDraw" Content="Draw (무)" Margin="0,0,14,0" Checked="OnRuleFieldChanged" Unchecked="OnRuleFieldChanged"/>
+                                <TextBlock Text="직전 선공?" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
+                                <CheckBox x:Name="ChkSideFirst" Content="선공" Margin="0,0,8,0" Checked="OnRuleFieldChanged" Unchecked="OnRuleFieldChanged"/>
+                                <CheckBox x:Name="ChkSideSecond" Content="후공" Margin="0,0,0,0" Checked="OnRuleFieldChanged" Unchecked="OnRuleFieldChanged"/>
+                            </WrapPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,2,0,2">
+                                <TextBlock Text="상대 신호 카드 ID (opponentSignalsAny)" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBox x:Name="TxtSideSignals" Width="320" Padding="4,2" TextChanged="OnRuleFieldChanged"
+                                         ToolTip="쉼표/공백으로 구분한 카드 ID 목록 — 직전까지 관측된 상대 공개 카드와 하나라도 겹치면 매치"/>
+                                <TextBlock Text="최소 신호 수" VerticalAlignment="Center" Margin="12,0,6,0"/>
+                                <TextBox x:Name="TxtSideSignalsMin" Width="46" Padding="4,2" TextChanged="OnRuleFieldChanged"
+                                         ToolTip="opponentSignalsMin (기본 1)"/>
+                            </StackPanel>
+                            <Expander Header="고급 — 상대 이름 포함 (opponentNameContains)" Foreground="{DynamicResource SubtleFg}"
+                                      FontSize="12" Margin="0,4,0,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                    <TextBlock Text="상대 이름에 포함" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="TxtSideOpponentName" Width="220" Padding="4,2" TextChanged="OnRuleFieldChanged"
+                                             ToolTip="비우면 조건 없음 (아레나에서는 보통 사용하지 않습니다)"/>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderBrush2}"
+                            BorderThickness="1" CornerRadius="5" Padding="8,6" Margin="0,6,0,0">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,4">
+                                <Button DockPanel.Dock="Right" x:Name="BtnSideSwapDel" Content="행 삭제" Click="OnRemoveSwap"/>
+                                <Button DockPanel.Dock="Right" x:Name="BtnSideSwapAdd" Content="행 추가" Margin="0,0,6,0" Click="OnAddSwap"/>
+                                <TextBlock Text="교체 (swaps) — out: 현재 덱 → 사이드 / in: 사이드 → 현재 덱 (raw ID 그대로)"
+                                           FontWeight="Bold" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <DataGrid x:Name="GridSideSwaps" Height="140" MinHeight="120"
+                                      AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                      CellEditEnding="OnSwapCellEditEnding"
+                                      ToolTip="OUT/IN 카드는 덱 파일의 raw ID 를 그대로 적습니다 (별칭/정규 ID 자동 치환 금지)">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="OUT 카드 ID" Binding="{Binding Out, UpdateSourceTrigger=PropertyChanged}" Width="110"/>
+                                    <DataGridTextColumn Header="OUT 카드명" Binding="{Binding Out, Converter={StaticResource CardNameConv}}"
+                                                        IsReadOnly="True" Width="*"/>
+                                    <DataGridTextColumn Header="IN 카드 ID" Binding="{Binding In, UpdateSourceTrigger=PropertyChanged}" Width="110"/>
+                                    <DataGridTextColumn Header="IN 카드명" Binding="{Binding In, Converter={StaticResource CardNameConv}}"
+                                                        IsReadOnly="True" Width="*"/>
+                                    <DataGridTextColumn Header="수량" Binding="{Binding Count, UpdateSourceTrigger=PropertyChanged}" Width="60"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 실시간 4대 무결성 바 -->
+                    <Border x:Name="PnlSideValidation" Margin="0,6,0,0" Padding="8,5" CornerRadius="4"
+                            BorderThickness="1" Background="{DynamicResource SubtleBg}"
+                            BorderBrush="{DynamicResource BorderBrush2}">
+                        <TextBlock x:Name="TxtSideValidation" TextWrapping="Wrap" FontSize="12"
+                                   Foreground="{DynamicResource TextFg}"
+                                   Text="덱을 열면 4대 무결성(out 보유 · in 보유 · 타입/장수 · raw ID)을 검사합니다"/>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</UserControl>

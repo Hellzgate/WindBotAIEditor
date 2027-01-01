@@ -83,7 +83,7 @@ namespace WindBotAIEditor
 
                 UpdateSettingBadges();
                 var tokenOnly = q.Length == 0 && (onlyChanged || onlyDefault || onlyRisk);
-                if (q.Length > 0 || tokenOnly) SetSettingsCollapsed(false);
+                
 
                 var shown = 0;
                 foreach (var row in rows)

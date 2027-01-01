@@ -172,6 +172,7 @@ namespace WindBotAIEditor
             CmbFreePlaySetKind.ItemsSource = FreePlaySetKindOption.All;   // B-15
             CmbFreePlaySetKind.SelectedValue = "all";
             UpdateFreePlaySetSpellUi();
+            InitR16Ui();   // R16: 빌드 타깃 · 런타임 모드 · BO3 사이딩 패널 초기화
 
             ChkDarkMode.IsChecked = AppSettings.Load().DarkMode;
             Loaded += (_, __) =>
@@ -203,6 +204,8 @@ namespace WindBotAIEditor
 
         // ================= 테마 =================
 
+        private bool _suppressThemeSave;
+
         private void OnThemeChanged(object sender, RoutedEventArgs e)
             => ApplyTheme(ChkDarkMode.IsChecked == true);
 
@@ -215,7 +218,7 @@ namespace WindBotAIEditor
             var md = Application.Current.Resources.MergedDictionaries;
             if (md.Count > 0) md[0] = dict; else md.Add(dict);
 
-            if (!HeadlessMode)
+            if (!HeadlessMode && !_suppressThemeSave)
             {
                 var s = AppSettings.Load();
                 s.DarkMode = dark;
@@ -223,24 +226,43 @@ namespace WindBotAIEditor
             }
         }
 
+        /// <summary>R16 보정: --shot 테마 강제 전환 — 테마 사전과 다크 모드 체크박스 UI 를 함께 동기화하고
+        /// 사용자 설정(settings.json)은 건드리지 않는다.</summary>
+        internal void ApplyThemeForShot(bool dark)
+        {
+            _suppressThemeSave = true;
+            try
+            {
+                if (ChkDarkMode != null) ChkDarkMode.IsChecked = dark;
+                ApplyTheme(dark);
+            }
+            finally { _suppressThemeSave = false; }
+        }
+
         // ================= 시작 / 경로 =================
 
         private void TryAutoDetect(bool silent)
         {
             var saved = AppSettings.Load();
+            var mode = RuntimeLocator.EffectiveRuntimeMode(saved);
+            if (mode == RuntimeLocator.ModePortable)
+            {
+                if (TryOpenPortableRuntime()) return;
+                Status("포터블 iceygo WindBot.exe 를 찾지 못했습니다 — [런타임 · 검증 · 배포] 탭에서 경로를 확인하세요");
+            }
             if (!string.IsNullOrWhiteSpace(saved.EdoproPath) && AppSettings.LooksLikeEdopro(saved.EdoproPath))
             {
                 OpenEdopro(saved.EdoproPath);
                 return;
             }
 
-            string[] candidates = { @"D:\edopro", @"C:\edopro", @"D:\EDOPro", @"C:\EDOPro" };
-            foreach (var c in candidates)
+            foreach (var c in RuntimeLocator.DefaultEdoproCandidates)
             {
                 if (AppSettings.LooksLikeEdopro(c)) { OpenEdopro(c); return; }
             }
 
             PromptForEdopro();
+            UpdateRuntimeStatusUi();
         }
 
         private void PromptForEdopro()
@@ -291,7 +313,7 @@ namespace WindBotAIEditor
 
             App.EdoproRoot = edopro;
             App.WindBotRoot = windbot;
-            _project = new WindBotProject(windbot);
+            _project = new WindBotProject(windbot) { Target = BuildTarget.Legacy };
             DuelLogLocator.SetWindBotRoot(windbot);   // 2026-11-01: duel-log 를 WindBot 폴더에서도 읽는다
             TxtRoot.Text = edopro;
 
@@ -300,7 +322,7 @@ namespace WindBotAIEditor
             if (!HeadlessMode) settings.Save();
 
             OpenCardDatabase(edopro);
-            ThemeCatalog.Instance.Load(edopro);
+            try { ThemeCatalog.Instance.Load(edopro); } catch { }
             UpdateProfilePath();
             // B-24: 프리릴리즈 / 정규 카드 ID 매핑을 백그라운드에서 만든다 (UI 를 막지 않는다)
             if (!HeadlessMode) PreReleaseCatalog.Instance.StartScan(edopro);
@@ -308,25 +330,42 @@ namespace WindBotAIEditor
             LoadDecks();
             RefreshDialogFiles();
             UpdatePreReleaseWarning();
+            UpdateRuntimeStatusUi();
+            RefreshProjectProfiles();   // R17: Executors\_src\*.rules.json 프로필 피커 갱신
             Status("EDOPro 열림: " + edopro + " · 테마 " + ThemeCatalog.Instance.All.Count + "개");
         }
 
-        private void OpenCardDatabase(string edoproRoot)
+        /// <summary>
+        /// R16: CDB 읽기 전용 연결 — 우선순위는 RuntimeLocator.ResolveCdbSources
+        /// (① CLI --cdb-root ② 번들 cdb ③ 기존 EDOPro repositories/expansions ④ 안전 폴백).
+        /// </summary>
+        private void OpenCardDatabase(string? edoproRoot)
         {
-            var windBotRoot = Path.Combine(edoproRoot, "WindBot");
-            if (!Directory.Exists(windBotRoot)) windBotRoot = edoproRoot;
-
-            EffectCatalog.Instance.Load(edoproRoot);
-
-            var candidates = CardDatabase.FindCandidates(windBotRoot);
-            if (candidates.Count == 0)
+            try
             {
-                TxtCdb.Text = "카드DB: 없음";
-                Status("cards.cdb 를 찾지 못했습니다.");
+                if (!string.IsNullOrWhiteSpace(edoproRoot) && Directory.Exists(edoproRoot))
+                    EffectCatalog.Instance.Load(edoproRoot!);
+            }
+            catch { }
+
+            string? windRoot = null;
+            if (_project != null) windRoot = _project.IsPortable ? _project.Root : null;
+            if (windRoot == null && !string.IsNullOrWhiteSpace(edoproRoot))
+            {
+                var wb = Path.Combine(edoproRoot!, "WindBot");
+                windRoot = Directory.Exists(wb) ? wb : edoproRoot;
+            }
+            var src = RuntimeLocator.ResolveCdbSources(windRoot, null);
+            _lastCdbSource = src;
+            if (!src.IsOpen)
+            {
+                TxtCdb.Text = "카드DB: 없음 (CDB 미연결)";
+                UpdateRuntimeStatusUi();
+                Status("CDB 를 찾지 못했습니다 — 규칙 편집·iceygo 컴파일은 정상 동작합니다");
                 return;
             }
 
-            CardDatabase.Instance.OpenMany(candidates);
+            CardDatabase.Instance.OpenMany(src.Files);
             // 2026-11-01: DB 가 열렸으니 효과 라벨을 새 형식(strN 포함)으로 다시 만든다
             try
             {
@@ -336,15 +375,19 @@ namespace WindBotAIEditor
             }
             catch { }
             var opened = CardDatabase.Instance.Paths.Count;
-            var first = CardDatabase.Instance.Paths.FirstOrDefault() ?? "";
-            TxtCdb.Text = $"카드DB {opened}개 · {Path.GetFileName(Path.GetDirectoryName(first))}/{Path.GetFileName(first)}";
-            Status($"카드 DB {opened}개 연결 (repositories/languages 포함)");
+            // R16 보정: Label 에 '읽기 전용' 이 중복되지 않게 여기서 한 번만 붙인다(로드 수는 연결 수, 후보 수는 런타임 탭에 표시).
+            TxtCdb.Text = $"카드DB {opened}개 · {src.Label} (읽기 전용)";
+            UpdateRuntimeStatusUi();
+            RefreshAutoImmunitySummary();
+            Status($"카드 DB {opened}개 연결 ({src.Label})");
         }
 
         private void OnReloadCdb(object sender, RoutedEventArgs e)
         {
-            var root = string.IsNullOrEmpty(App.EdoproRoot) ? App.WindBotRoot : App.EdoproRoot;
-            if (!string.IsNullOrEmpty(root)) OpenCardDatabase(root);
+            var root = _project != null && _project.IsPortable
+                ? (string.IsNullOrEmpty(App.EdoproRoot) ? FindEdoproRoot() : App.EdoproRoot)
+                : (string.IsNullOrEmpty(App.EdoproRoot) ? App.WindBotRoot : App.EdoproRoot);
+            OpenCardDatabase(root);
         }
 
         // ================= 프로필 =================
@@ -391,6 +434,7 @@ namespace WindBotAIEditor
             _profile.FreePlaySetSpellKind = (CmbFreePlaySetKind.SelectedValue as string) ?? "all";
             _profile.FreePlaySetSpellExclude ??= new List<int>();
             _profile.FreePlayProtectExtra = ChkFreePlayProtectExtra.IsChecked == true;              // B-16
+            _profile.NoopBlockCards ??= new List<int>();                                           // R16 / R15c 안전벨트
             _profile.Actions = _actions.ToList();
             _profile.Choices = _choices.ToList();
             _profile.Forbids = _forbids.ToList();
@@ -467,6 +511,10 @@ namespace WindBotAIEditor
             p.DestructibleImmuneCards ??= new List<int>();
             if (CardDestructibleImmune != null) CardDestructibleImmune.CardId = 0;
             UpdateDestructibleImmuneText();
+            // R16: R15c 헛발동 안전벨트(NoopBlockCards) 양방향 바인딩
+            p.NoopBlockCards ??= new List<int>();
+            if (CardNoopBlock != null) CardNoopBlock.CardId = 0;
+            UpdateNoopBlockText();
 
             _actions.Clear(); foreach (var x in p.Actions) _actions.Add(x);
             _choices.Clear(); foreach (var x in p.Choices) _choices.Add(x);
@@ -483,7 +531,7 @@ namespace WindBotAIEditor
             GridActions.SelectedIndex = _actions.Count > 0 ? 0 : -1;
             GridChoices.SelectedIndex = _choices.Count > 0 ? 0 : -1;
             OnChoiceSelected(null, null);
-            SetSettingsCollapsed(true);          // B-9: 규칙 프로필을 읽으면 설정 카드는 기본(접힘)으로
+
             UpdateProfilePath();
             UpdatePreReleaseWarning();           // B-24: 프리릴리즈 경고(자동 변환 없음)
             RefreshEffectDescs(true);            // 2026-11-01: 규칙을 읽은 뒤 효과번호 후보(목록)를 채운다
@@ -491,6 +539,8 @@ namespace WindBotAIEditor
             HookSettingContextMenus();
             UpdateSettingBadges();
             foreach (var c in _choices) c.ResetOptionChoices();   // 2026-11-01: 옵션desc 후보도 규칙 기준으로
+            UpdateRawHookStatus();
+            SyncSideboardContext();
         }
 
         private void TryLoadProfile(string engine)
@@ -509,6 +559,8 @@ namespace WindBotAIEditor
                 UpdateRouteTrackUi();
                 GridActions.SelectedIndex = -1;
                 UpdatePreReleaseWarning();
+                UpdateRawHookStatus();
+                SyncSideboardContext();
                 ClearDirty();
                 return;
             }
@@ -778,6 +830,12 @@ namespace WindBotAIEditor
                 try
                 {
                     var dir = Path.GetDirectoryName(ProfilePath);
+                    if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                    {
+                        // R17: 기본 폴더가 없으면 현재 런타임 Executors\_src 로 폴백
+                        var srcDir = _project == null ? "" : Path.Combine(_project.ExecutorsDir, "_src");
+                        dir = !string.IsNullOrWhiteSpace(srcDir) && Directory.Exists(srcDir) ? srcDir : (_project?.ExecutorsDir ?? "");
+                    }
                     if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir)) dlg.InitialDirectory = dir;
                 }
                 catch { }
@@ -849,7 +907,12 @@ namespace WindBotAIEditor
         private void OnPreviewSource(object sender, RoutedEventArgs e)
         {
             CommitGrids();
-            try { TxtBuildLog.Text = RuleCodeGen.Generate(CurrentProfile()); }
+            try
+            {
+                var target = CurrentBuildTarget;
+                var src = RuleCodeGen.Generate(CurrentProfile(), target);
+                TxtBuildLog.Text = "// target=" + (target == BuildTarget.Iceygo ? "iceygo" : "legacy") + Environment.NewLine + src;
+            }
             catch (Exception ex) { TxtBuildLog.Text = "생성 실패: " + ex.Message; }
         }
 
@@ -863,6 +926,7 @@ namespace WindBotAIEditor
             GridForbidConds.CommitEdit(DataGridEditingUnit.Row, true);
             GridTriggers.CommitEdit(DataGridEditingUnit.Row, true);
             GridOpps.CommitEdit(DataGridEditingUnit.Row, true);
+            SidePanel?.CommitEdits();   // R16 ⑥ BO3 사이딩 스왑 셀 편집 커밋
         }
 
         private void OnBuildEngine(object sender, RoutedEventArgs e)
@@ -877,13 +941,14 @@ namespace WindBotAIEditor
                 return;
             }
 
+            var target = CurrentBuildTarget;
             string source;
-            try { source = RuleCodeGen.Generate(p); }
+            try { source = RuleCodeGen.Generate(p, target); }
             catch (Exception ex) { MessageBox.Show("소스 생성 실패: " + ex.Message); return; }
 
-            // 2026-11-02: 빌드 전 C#5 사전 검증 — 실패하면 DLL 을 건드리지 않는다
+            // 2026-11-02: 빌드 전 C#5 사전 검증 — 실패하면 DLL 을 건드리지 않는다 (R16: 타깃별 참조)
             string preReport;
-            var preOk = PreBuildVerify(p, source, out preReport);
+            var preOk = PreBuildVerify(p, source, out preReport, target);
             if (!preOk)
             {
                 TxtBuildLog.Text = preReport + Environment.NewLine + Environment.NewLine + "FAILED (사전 검증)";
@@ -903,9 +968,29 @@ namespace WindBotAIEditor
                 return;
             }
 
-            var res = PluginBuilder.BuildFromSource(_project, RuleCodeGen.ClassName(p.Engine), source);
+            string? iceExe = null, iceOutDir = null;
+            if (target == BuildTarget.Iceygo)
+            {
+                iceExe = RuntimeLocator.ResolveIceygoExe();
+                if (string.IsNullOrWhiteSpace(iceExe) || !File.Exists(iceExe))
+                {
+                    var msg = "[iceygo] WindBot.exe 경로가 없습니다 — 설정 IceygoRuntimePath / 환경변수 WINDBOT_ICEYGO_EXE / 앱 옆 runtime\\windbot-iceygo\\WindBot.exe 를 확인하세요";
+                    TxtBuildLog.Text = msg + Environment.NewLine + Environment.NewLine + "FAILED";
+                    Status("iceygo 타깃 빌드 실패 — WindBot.exe 경로 없음");
+                    if (!HeadlessMode) MessageBox.Show(msg, "iceygo 타깃 빌드");
+                    return;
+                }
+                // 포터블/iceygo 출력은 항상 iceygo 루트의 Executors 로 명시 격리 (legacy Executors 덮어쓰기 금지)
+                iceOutDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(iceExe)) ?? ".", "Executors");
+            }
 
-            var note = "";
+            var res = target == BuildTarget.Iceygo
+                ? PluginBuilder.BuildFromSource(_project, RuleCodeGen.ClassName(p.Engine), source, null, target, iceExe, iceOutDir)
+                : PluginBuilder.BuildFromSource(_project, RuleCodeGen.ClassName(p.Engine), source);
+
+            var note = "target=" + (target == BuildTarget.Iceygo ? "iceygo" : "legacy") +
+                       (target == BuildTarget.Iceygo && !string.IsNullOrWhiteSpace(iceExe) ? " (" + Path.GetFileName(iceExe) + ")" : "") +
+                       Environment.NewLine;
             if (p.FreePlay && p.Actions.Count == 0 && p.Triggers.Count == 0)
                 note = "[자유 플레이] 행동 규칙이 없어 기본 AI 동작을 자동 추가했습니다. 금지 규칙만 제약으로 적용됩니다." + Environment.NewLine + Environment.NewLine;
             if (RuleCodeGen.Warnings.Count > 0)   // B-12: 별칭 8개 초과 / cdb 미로드
@@ -920,6 +1005,7 @@ namespace WindBotAIEditor
                 // 규칙 파일은 빌드 직전(SaveProfileObject)에 이미 원자적으로 저장되었다.
                 Status("엔진 빌드 성공: " + Path.GetFileName(res.OutputPath) + "  (WindBot 재시작 필요)");
                 UpdateProfilePath();
+                RefreshProjectProfiles();   // R17: 빌드 후 _src 프로필 목록 갱신
             }
             else Status("엔진 빌드 실패 — 아래 로그 확인");
         }
@@ -2183,24 +2269,15 @@ namespace WindBotAIEditor
                                   + " · 금지 " + forbids
                                   + " · 트리거 " + triggers
                                   + " · 선공 루트 " + RouteSetCount(false) + "벌 / 후공 " + RouteSetCount(true) + "벌";
+            UpdateRawHookStatus();
         }
 
         /// <summary>바깥 탭이 바뀌면 요약을 갱신한다 (안쪽 TabControl/ComboBox 의 이벤트는 무시).</summary>
         private void OnMainTabChanged(object sender, SelectionChangedEventArgs e)
         {
             if (!ReferenceEquals(e.OriginalSource, Tabs)) return;
-            SetSettingsCollapsed(true);          // B-9: ⚙ AI 설정 탭은 항상 '설정 접힘' 상태로 열린다
             UpdateRuleSummary();
-        }
-
-        /// <summary>
-        /// 2026-11-02: 설정 카드를 **`0. 기본 · 전역` 서브탭**으로 옮겨 '접기' 개념을 없앴다.
-        /// 호출부(검색/배지/자기검사) 호환을 위해 메서드는 남기되 **항상 보이게** 유지한다.
-        /// </summary>
-        private void SetSettingsCollapsed(bool collapsed)
-        {
-            if (PnlSettings == null) return;
-            PnlSettings.Visibility = Visibility.Visible;
+            UpdateRuntimeStatusUi();
         }
 
         // ================= ⑤ 탭 자기검사 (--uicheck, 화면 표시 없음) =================
@@ -2260,19 +2337,31 @@ namespace WindBotAIEditor
             return -1;
         }
 
-        /// <summary>B-9: 최상위 탭 순서 (고정 — 6개)</summary>
+        /// <summary>B-9: 최상위 탭 순서 (고정 — 6개, R16: 5번 탭 = 런타임 · 검증 · 배포)</summary>
         public static readonly string[] MainTabHeaders =
         {
-            "덱", "⚙ AI 설정", "봇 목록 (로비 AI)", "봇 대사", "카드 DB / Lua", "검증 / 실행"
+            "덱", "⚙ AI 설정", "봇 목록 (로비 AI)", "봇 대사", "카드 DB / Lua", "런타임 · 검증 · 배포"
         };
 
-        /// <summary>B-9: ⚙ AI 설정 안의 규칙 서브탭 헤더 (①~⑤)</summary>
+        /// <summary>R16: RuleTabs 7서브탭 인덱스 상수 (0. 기본 · 전역 + ①~⑥).</summary>
+        public static class RuleTabIndex
+        {
+            public const int Settings = 0;
+            public const int Actions = 1;
+            public const int Choices = 2;
+            public const int Forbids = 3;
+            public const int Triggers = 4;
+            public const int Route = 5;
+            public const int Sideboard = 6;
+        }
+
+        /// <summary>B-9/R16: ⚙ AI 설정 안의 규칙 서브탭 헤더 — 7개(0 + ①~⑥)</summary>
         public static readonly string[] RuleTabHeaders =
         {
-            "0. 기본 · 전역", "① 행동 · 조건", "② 선택 규칙", "③ 금지 규칙", "④ 트리거", "⑤ 전개 루트"
+            "0. 기본 · 전역", "① 행동 · 조건", "② 선택 규칙", "③ 금지 규칙", "④ 트리거", "⑤ 전개 루트", "⑥ BO3 사이딩"
         };
 
-        /// <summary>규칙 서브탭(0=① … 4=⑤)을 ⚙ AI 설정 안에서 선택한다.</summary>
+        /// <summary>규칙 서브탭(0=설정, 1=① … 5=⑤, 6=⑥ BO3 사이딩)을 ⚙ AI 설정 안에서 선택한다.</summary>
         public bool SelectRuleTab(int index)
         {
             if (index < 0 || index >= RuleTabHeaders.Length) return false;
@@ -2281,19 +2370,17 @@ namespace WindBotAIEditor
             if (setIdx < 0) return false;
             if (Tabs.SelectedIndex != setIdx) Tabs.SelectedIndex = setIdx;
             RuleTabs.SelectedIndex = index;
+            UpdateRuleTabChrome();
             return true;
         }
 
-        /// <summary>B-9 검사: ①~⑤ 가 ⚙ AI 설정 하위 서브탭 5개인지</summary>
+        /// <summary>B-9/R16 검사: 0. 기본 · 전역 + ①~⑥ 7서브탭이 ⚙ AI 설정 하위에 있는지</summary>
         public bool RuleSubTabsOk { get; private set; }
 
         /// <summary>규칙 서브탭 개수 (--uicheck 보고용)</summary>
         public int RuleSubTabCount => RuleTabs == null ? 0 : RuleTabs.Items.Count;
 
-        /// <summary>B-9 검사: 설정 카드가 기본으로 접혀 있는지</summary>
-        public bool SettingsCollapsedByDefault { get; private set; }
-
-        /// <summary>B-9 검사: 1100x700 에서 접힌/펼친 설정 카드 높이와 규칙 서브탭 영역 높이 (px)</summary>
+        /// <summary>B-9 검사: 1100x700 에서 펼친 설정 카드 높이와 규칙 서브탭 영역 높이 (px)</summary>
         public double SettingsCollapsedHeight { get; private set; }
         public double SettingsExpandedHeight { get; private set; }
         public double RuleTabsHeight { get; private set; }
@@ -2308,7 +2395,7 @@ namespace WindBotAIEditor
         public string TrackButtonMetrics { get; private set; } = "";
 
         /// <summary>
-        /// B-9 자기검사: 최상위 6탭 + ⚙ AI 설정 하위 규칙 서브탭 5개 · 이동한 컨트롤(FindName) · 창 최소 크기 ·
+        /// B-9/R16 자기검사: 최상위 6탭 + ⚙ AI 설정 하위 규칙 서브탭 7개(0 + ①~⑥) · 이동한 컨트롤(FindName) · 창 최소 크기 ·
         /// 설정 카드 기본 접힘/펼침 높이 · 공통 DataGrid 스타일 · 1100x700/1560x1000 에서 ⑤ 루트 목록/단계 높이 ·
         /// 트랙 버튼 대비를 확인한다. 창은 표시하지 않고, 끝나면 원래 탭/크기로 되돌린다.
         /// </summary>
@@ -2318,7 +2405,7 @@ namespace WindBotAIEditor
             var oldTab = Tabs.SelectedIndex;
             var oldRuleTab = RuleTabs == null ? -1 : RuleTabs.SelectedIndex;
 
-            // 1) 최상위 탭: 개수(6) + 순서(고정) — ①~⑤ 는 여기에 없다
+            // 1) 최상위 탭: 개수(6) + 순서(고정) — ①~⑥ 은 여기에 없다
             var deckIdx = MainTabIndex("덱");
             var setIdx = MainTabIndex("⚙ AI 설정");
             if (MainTabCount != MainTabHeaders.Length)
@@ -2334,7 +2421,7 @@ namespace WindBotAIEditor
             if (deckIdx >= 0 && setIdx >= 0 && setIdx != deckIdx + 1)
                 problems.Add("'⚙ AI 설정' 탭이 '덱' 바로 다음이 아님 (" + deckIdx + " → " + setIdx + ")");
 
-            // 2) B-9: ①~⑤ 는 ⚙ AI 설정 안의 서브탭(RuleTabs) 5개여야 한다
+            // 2) B-9/R16: 0. 기본 · 전역 + ①~⑥ 은 ⚙ AI 설정 안의 서브탭(RuleTabs) 7개여야 한다
             RuleSubTabsOk = true;
             if (RuleTabs == null) { RuleSubTabsOk = false; problems.Add("규칙 서브탭(RuleTabs)이 없음"); }
             else
@@ -2388,7 +2475,11 @@ namespace WindBotAIEditor
                 "GridActions", "GridConds", "GridChoices", "GridChoiceConds", "GridForbids", "GridForbidConds",
                 "GridTriggers", "GridOpps", "ItemsRoute", "ListRouteSets", "CmbDialogFile",
                 "BtnRouteFirst", "BtnRouteSecond", "TxtRouteStatus", "TxtRouteNotice", "PnlRouteNotice",
-                "TxtRouteEmpty", "TxtRouteSetsEmpty", "ScrollRouteSteps", "PnlCondPreview", "TxtCondPreview", "BtnCopyCondExpr"
+                "TxtRouteEmpty", "TxtRouteSetsEmpty", "ScrollRouteSteps", "PnlCondPreview", "TxtCondPreview", "BtnCopyCondExpr",
+                // R16 신규 컨트롤 10종 + R17 프로필 피커 2종 (82 + 10 + 2 = 94)
+                "CmbBuildTarget", "CardNoopBlock", "TxtAutoImmunitySummary", "BtnAutoImmunityPreview", "TxtRawHookStatus",
+                "SidePanel", "CmbRuntimeMode", "BtnRuntimeCheck", "BtnRestoreBackup", "TxtCdbSourceStatus",
+                "CmbProjectProfiles", "BtnRefreshProfiles"
             };
             LayoutControlsChecked = names.Length;
             LayoutControlsFound = 0;
@@ -2435,14 +2526,13 @@ namespace WindBotAIEditor
             if (setIdx >= 0)
             {
                 Tabs.SelectedIndex = setIdx;
-                SelectRuleTab(0);                    // 설정 탭을 선택해야 실제 크기가 측정된다
-                SetSettingsCollapsed(false);
+                SelectRuleTab(RuleTabIndex.Settings);                    // 설정 탭을 선택해야 실제 크기가 측정된다
                 MeasureAt(minW, minH);
 
-                SettingsCollapsedByDefault = PnlSettings.Visibility == Visibility.Visible;
+                if (PnlSettings.Visibility != Visibility.Visible)
+                    problems.Add("설정 탭 내용이 보이지 않음");
                 SettingsCollapsedHeight = PnlSettingsCard.ActualHeight;
                 RuleTabsHeight = RuleTabs == null ? 0 : RuleTabs.ActualHeight;
-                if (!SettingsCollapsedByDefault) problems.Add("설정 탭 내용이 접혀 있음(보이지 않음)");
                 if (SettingsCollapsedHeight < 60)
                     problems.Add("설정 탭 내용이 너무 작음: " + Math.Round(SettingsCollapsedHeight));
                 if (TxtBuildLog.ActualHeight < 60)
@@ -2461,7 +2551,6 @@ namespace WindBotAIEditor
                     problems.Add("규칙 요약에 루트 벌 수가 없음: " + TxtRuleSummary.Text);
 
                 // 2026-11-02: 접기/펼치기 개념 제거 — 설정 탭이 실제로 보이는지만 확인한다
-                SetSettingsCollapsed(false);
                 MeasureAt(minW, minH);
                 SettingsExpandedHeight = PnlSettingsCard.ActualHeight;
                 var settingsSize = Math.Round(PnlSettings.ActualWidth) + "x" + Math.Round(PnlSettings.ActualHeight);
@@ -2488,7 +2577,7 @@ namespace WindBotAIEditor
             }
 
             // 7) ⑤ 전개 루트: 최소 크기와 기본 크기 모두에서 루트 목록/단계 영역이 실제로 보여야 한다 (B-9: 서브탭)
-            if (SelectRuleTab(5))
+            if (SelectRuleTab(RuleTabIndex.Route))
             {
                 UpdateRouteTrackUi();               // 트랙 버튼 색/문구 갱신
                 MeasureAt(minW, minH);
@@ -2522,9 +2611,22 @@ namespace WindBotAIEditor
                                      + " " + CheckTrackThemeContrast(problems);
             }
 
+            // 8) R16 ⑥ BO3 사이딩: 최소 크기(1100x700)에서 규칙 목록/스왑 그리드가 모두 보여야 한다
+            if (SelectRuleTab(RuleTabIndex.Sideboard))
+            {
+                MeasureAt(minW, minH);
+                var sideRulesH = SidePanel.RulesListHeight;
+                var sideSwapsH = SidePanel.SwapsGridHeight;
+                if (sideRulesH < 120)
+                    problems.Add("1100x700 에서 ⑥ 사이딩 규칙 목록이 너무 낮음: " + Math.Round(sideRulesH));
+                if (sideSwapsH < 120)
+                    problems.Add("1100x700 에서 ⑥ 사이딩 스왑 그리드가 너무 낮음: " + Math.Round(sideSwapsH));
+                LayoutMetrics += " sideRulesH=" + Math.Round(sideRulesH) + " sideSwapsH=" + Math.Round(sideSwapsH);
+            }
+
             Tabs.SelectedIndex = oldTab;
             if (RuleTabs != null && oldRuleTab >= 0 && oldRuleTab < RuleTabs.Items.Count) RuleTabs.SelectedIndex = oldRuleTab;
-            SetSettingsCollapsed(true);
+            UpdateRuleTabChrome();
             Relayout();
             return problems;
         }
@@ -2755,9 +2857,9 @@ namespace WindBotAIEditor
             var oldTab = Tabs.SelectedIndex;
             var oldTrack = _routeSecondTrack;
 
-            // B-9: 규칙 ①~⑤ 는 ⚙ AI 설정 하위 서브탭이다. ⑤ 서브탭을 열어야 내용이 측정되어 카드가 생성된다.
+            // B-9/R16: 규칙 ①~⑥ 는 ⚙ AI 설정 하위 서브탭(7개)이다. ⑤ 서브탭을 열어야 내용이 측정되어 카드가 생성된다.
             // 0) ⑤ 탭을 실제로 열어 카드 템플릿까지 생성되는지 확인 (XAML 템플릿 오류 검출)
-            SelectRuleTab(5);
+            SelectRuleTab(RuleTabIndex.Route);
             Relayout();
 
             // 1) 선공 트랙: 루트 추가 → 단계/순위/조건 추가
@@ -2844,7 +2946,7 @@ namespace WindBotAIEditor
             RenumberRoute();
             SelectRouteOption(null);
             UpdateRouteTrackUi();
-            SelectRuleTab(5);            // ⑤ 로 복귀 (원래 탭 인덱스는 아래에서 복원)
+            SelectRuleTab(RuleTabIndex.Route);            // ⑤ 로 복귀 (원래 탭 인덱스는 아래에서 복원)
             SetRouteTrack(oldTrack);
             Relayout();
             if (_routes.Count != beforeSetsFirst || _routesSecond.Count != beforeSetsSecond) problems.Add("원상 복구 실패(루트 벌 수)");
@@ -2872,7 +2974,7 @@ namespace WindBotAIEditor
             }
             // 8) ② 선택 규칙 조건(B-6): 그리드 연결 · 배지 · 코드 게이트 · JSON 왕복
             int beforeChoices = _choices.Count;
-            SelectRuleTab(2);
+            SelectRuleTab(RuleTabIndex.Choices);
             Relayout();
             OnAddChoice(null, null);
             var addedChoice = SelectedChoice;
@@ -2912,7 +3014,7 @@ namespace WindBotAIEditor
 
             // 9) ② 선택 규칙 확장(B-14): 테마 카드 우선 / 옵션 desc / 조건 부정·몬스터만
             int beforeB14 = _choices.Count;
-            SelectRuleTab(2);
+            SelectRuleTab(RuleTabIndex.Choices);
             Relayout();
             foreach (var need in new[] { "옵션desc", "테마 (우선)", "몬스터만", "제외 카드 추가", "제외 목록" })
                 if (!GridChoices.Columns.Any(col => Convert.ToString(col.Header) == need))
@@ -3012,7 +3114,7 @@ namespace WindBotAIEditor
             }
             if (_choices.Count != beforeB14) problems.Add("B-14 원상 복구 실패(선택 규칙 수)");
 
-            SelectRuleTab(5);
+            SelectRuleTab(RuleTabIndex.Route);
             Tabs.SelectedIndex = oldTab;      // 호출 전 탭으로 복원
             Relayout();
 
@@ -3027,7 +3129,6 @@ namespace WindBotAIEditor
         {
             var problems = new List<string>();
             var oldTab = Tabs.SelectedIndex;
-            var oldCollapsed = PnlSettings.Visibility != Visibility.Visible;
             var oldOn = ChkFreePlaySetSpell.IsChecked == true;
             var oldKind = (CmbFreePlaySetKind.SelectedValue as string) ?? "all";
             var oldExclude = new List<int>(_profile.FreePlaySetSpellExclude ?? new List<int>());
@@ -3038,8 +3139,8 @@ namespace WindBotAIEditor
                 var setIdx = MainTabIndex("⚙ AI 설정");
                 if (setIdx < 0) { problems.Add("B-15: ⚙ AI 설정 탭을 찾을 수 없음"); return problems; }
                 Tabs.SelectedIndex = setIdx;
-                SelectRuleTab(0);                    // 2026-11-02: 설정 카드는 `0. 기본 · 전역` 서브탭 안에 있다
-                SetSettingsCollapsed(false);
+                SelectRuleTab(RuleTabIndex.Settings);
+
                 MeasureAt(1100, 700);
 
                 // 1) 옵션 OFF → 종류/제외 줄이 숨겨진다
@@ -3153,7 +3254,7 @@ namespace WindBotAIEditor
                 ChkFreePlaySetSpell.IsChecked = oldOn;
                 CmbFreePlaySetKind.SelectedValue = oldKind;
                 ChkFreePlay.IsChecked = oldFreePlay;
-                SetSettingsCollapsed(oldCollapsed);
+
                 UpdateFreePlaySetSpellUi();
                 Tabs.SelectedIndex = oldTab;
                 Relayout();
@@ -3169,7 +3270,6 @@ namespace WindBotAIEditor
         {
             var problems = new List<string>();
             var oldTab = Tabs.SelectedIndex;
-            var oldCollapsed = PnlSettings.Visibility != Visibility.Visible;
             var oldOn = ChkFreePlayProtectExtra.IsChecked == true;
 
             try
@@ -3177,7 +3277,7 @@ namespace WindBotAIEditor
                 var setIdx = MainTabIndex("⚙ AI 설정");
                 if (setIdx < 0) { problems.Add("B-16: ⚙ AI 설정 탭을 찾을 수 없음"); return problems; }
                 Tabs.SelectedIndex = setIdx;
-                SetSettingsCollapsed(false);
+
                 MeasureAt(1100, 700);
 
                 // 1) 체크박스가 설정 카드(스크롤 영역) 안에서 실제로 보이는지
@@ -3262,7 +3362,7 @@ namespace WindBotAIEditor
             finally
             {
                 ChkFreePlayProtectExtra.IsChecked = oldOn;
-                SetSettingsCollapsed(oldCollapsed);
+
                 UpdateFreePlaySetSpellUi();
                 Tabs.SelectedIndex = oldTab;
                 Relayout();
@@ -3597,7 +3697,8 @@ namespace WindBotAIEditor
 
             var helperOk = src.IndexOf("private static bool FieldHasThemeRaceXyz(ClientField f, int theme, ulong race)", StringComparison.Ordinal) >= 0
                            && src.IndexOf("if ((c.Type & 0x800000) == 0) continue;", StringComparison.Ordinal) >= 0
-                           && src.IndexOf("if (race != 0 && (c.Race & race) == 0) continue;", StringComparison.Ordinal) >= 0
+                           // R17: iceygo ClientCard.Race(int) 양타깃 호환 캐스팅 (CS0019 수정)
+                           && src.IndexOf("if (race != 0 && (((ulong)(uint)c.Race) & race) == 0) continue;", StringComparison.Ordinal) >= 0
                            && src.IndexOf("if (theme != 0 && !HasSetcode(c, theme)) continue;", StringComparison.Ordinal) >= 0;
             var onceOk = OverrideCount(src, "FieldHasThemeRaceXyz(ClientField ") == 1;
             var callOk = src.IndexOf("FieldHasThemeRaceXyz(Bot, 484, 2)", StringComparison.Ordinal) >= 0;
@@ -4221,6 +4322,12 @@ namespace WindBotAIEditor
         {
             if (_project == null) return;
             _bots.Clear();
+            if (_project.IsPortable && !File.Exists(_project.BotsJson))
+            {
+                // R16: 포터블 iceygo 런타임에는 bots.json 이 없다 (레거시 EDOPro 전용)
+                ApplyBotFilter();
+                return;
+            }
             try
             {
                 foreach (var b in _project.LoadBots()) _bots.Add(b);
@@ -4294,16 +4401,18 @@ namespace WindBotAIEditor
             Status("bots.json 백업 완료");
         }
 
-        // ================= 검증 / 실행 =================
+        // ================= 런타임 · 검증 · 배포 (R16 개편) =================
 
         private void OnValidate(object sender, RoutedEventArgs e)
         {
-            if (_project == null) { MessageBox.Show("EDOPro 폴더를 먼저 여세요."); return; }
+            if (_project == null) { MessageBox.Show("런타임/EDOPro 폴더를 먼저 여세요."); return; }
             ListIssues.ItemsSource = null;
             ListIssues.ItemsSource = _project.Validate();
-            Status("검증 완료 — 카드DB " + CardDatabase.Instance.Paths.Count + "개 연결");
+            Status("검증 완료 (" + (_project.IsPortable ? "포터블 iceygo" : "레거시 EDOPro") + ") — 카드DB " +
+                   CardDatabase.Instance.Paths.Count + "개 연결");
         }
 
+        /// <summary>WindBot 실행 — 포터블(iceygo)은 Deck/Dialog/SideRules 인자, 레거시는 기존 동작 유지.</summary>
         private void OnRunWindBot(object sender, RoutedEventArgs e)
         {
             if (_project == null) return;
@@ -4319,6 +4428,30 @@ namespace WindBotAIEditor
                 if (!string.IsNullOrWhiteSpace(dialogName) && !string.Equals(dialogName, "default", StringComparison.OrdinalIgnoreCase))
                     args = "Dialog=" + dialogName + " " + args;
 
+                if (_project.IsPortable)
+                {
+                    var exePath = _project.WindBotExe;
+                    if (!File.Exists(exePath))
+                    {
+                        MessageBox.Show("포터블 WindBot.exe 를 찾지 못했습니다: " + exePath +
+                                        Environment.NewLine + "[런타임 · 검증 · 배포] 탭에서 런타임 경로를 확인하세요.", "WindBot 실행");
+                        return;
+                    }
+                    var sidePath = string.IsNullOrWhiteSpace(deck) ? "" : SideboardRulesService.RulesPathForDeck(_project.SidesDir, deck);
+                    var hasSide = sidePath.Length > 0 && File.Exists(sidePath);
+                    if (hasSide) args = "SideRules=" + sidePath + " " + args;
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = exePath,
+                        Arguments = args,
+                        WorkingDirectory = _project.Root,
+                        UseShellExecute = true
+                    });
+                    TxtRunHint.Text = "포터블 iceygo WindBot 실행 (Deck=" + (string.IsNullOrWhiteSpace(deck) ? "랜덤" : deck) +
+                                      (hasSide ? " · SideRules=" + Path.GetFileName(sidePath) : " · 사이딩 없음(no-change)") + ")";
+                    return;
+                }
+
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = _project.WindBotExe,
@@ -4333,9 +4466,9 @@ namespace WindBotAIEditor
 
         private void OnRunEDOPro(object sender, RoutedEventArgs e)
         {
-            var root = string.IsNullOrEmpty(App.EdoproRoot) ? App.WindBotRoot : App.EdoproRoot;
-            var exe = Path.Combine(root, "EDOPro.exe");
-            if (!File.Exists(exe)) { MessageBox.Show("EDOPro.exe 를 찾지 못했습니다: " + exe); return; }
+            var root = FindEdoproRoot();
+            var exe = string.IsNullOrWhiteSpace(root) ? "" : Path.Combine(root, "EDOPro.exe");
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) { MessageBox.Show("EDOPro.exe 를 찾지 못했습니다: " + exe); return; }
             try
             {
                 Process.Start(new ProcessStartInfo

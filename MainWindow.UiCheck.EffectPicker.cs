@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -593,7 +593,6 @@ namespace WindBotAIEditor
         public List<string> VerifySettingsSearchUi()
         {
             var problems = new List<string>();
-            var oldCollapsed = PnlSettings.Visibility != Visibility.Visible;
             try
             {
                 if (TxtSettingsSearch == null) { problems.Add("b66: 검색 상자 없음"); return problems; }
@@ -629,7 +628,7 @@ namespace WindBotAIEditor
                 try
                 {
                     if (TxtSettingsSearch != null) TxtSettingsSearch.Text = "";
-                    SetSettingsCollapsed(oldCollapsed);
+
                 }
                 catch { }
             }
@@ -643,7 +642,6 @@ namespace WindBotAIEditor
         public List<string> VerifySettingBadgesUi()
         {
             var problems = new List<string>();
-            var oldCollapsed = PnlSettings.Visibility != Visibility.Visible;
             var cb = FindNamed("ChkAndroidSafe") as CheckBox;
             var oldValue = cb?.IsChecked;
             try
@@ -696,7 +694,7 @@ namespace WindBotAIEditor
                     if (cb != null) cb.IsChecked = oldValue;
                     if (TxtSettingsSearch != null) TxtSettingsSearch.Text = "";
                     UpdateSettingBadges();
-                    SetSettingsCollapsed(oldCollapsed);
+
                 }
                 catch { }
             }

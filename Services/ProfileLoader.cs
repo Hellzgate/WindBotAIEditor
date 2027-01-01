@@ -121,6 +121,7 @@ namespace WindBotAIEditor.Services
             p.NegateCardIds ??= new List<int>();
             p.DestroyCardIds ??= new List<int>();
             p.DestructibleImmuneCards ??= new List<int>();
+            p.NoopBlockCards ??= new List<int>();
 
             p.Actions.RemoveAll(a => a is null);
             p.Choices.RemoveAll(c => c is null);

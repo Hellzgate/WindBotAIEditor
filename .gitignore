@@ -20,3 +20,12 @@ _backups/
 
 # 개발 자산(배포물에 포함되지 않음): 설치.exe / 카드 데이터
 install-assets/
+
+# 로컬 설정·백업·비밀 파일 (커밋 금지)
+settings.json
+*.bak*
+*.key
+*.pem
+.env
+.env.*
+.ruff_cache/

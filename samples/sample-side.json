@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "enabled": true,
+  "rules": [
+    {
+      "id": "sample-g2g3-win-vs-signal",
+      "when": {
+        "matchGame": [2, 3],
+        "previousResult": ["Win"],
+        "opponentSignalsAny": [41420027, 83326048],
+        "opponentSignalsMin": 1
+      },
+      "swaps": [
+        { "out": 3129527, "in": 19613556, "count": 1 },
+        { "out": 10000080, "in": 28486744, "count": 2 }
+      ]
+    },
+    {
+      "id": "sample-g3-lose-extra",
+      "when": {
+        "matchGame": [3],
+        "previousResult": ["Lose"],
+        "previousWentFirst": [false]
+      },
+      "swaps": [
+        { "out": 12345678, "in": 87654321, "count": 1 }
+      ]
+    }
+  ]
+}

@@ -37,6 +37,10 @@
             <Button x:Name="BtnSave" DockPanel.Dock="Left" Content="저장" Width="90" Height="30" Margin="8,0,0,0" Click="OnSave"
                     IsEnabled="False" ToolTip="검증을 통과해야 저장됩니다"/>
             <Button x:Name="BtnRevert" DockPanel.Dock="Left" Content="되돌리기" Width="96" Height="30" Margin="8,0,0,0" Click="OnRevert"/>
+            <Button x:Name="BtnSnippet4" DockPanel.Dock="Left" Content="4인자 스니펫" Width="112" Height="30" Margin="8,0,0,0"
+                    Click="OnInsertSnippet4" ToolTip="R15c TryCustomSelectCard 4인자(IList&lt;ClientCard&gt; cards, int min, int max, int hint) 메서드 뼈대를 커서 위치에 삽입합니다"/>
+            <Button x:Name="BtnSnippet5" DockPanel.Dock="Left" Content="5인자 스니펫" Width="112" Height="30" Margin="6,0,0,0"
+                    Click="OnInsertSnippet5" ToolTip="R15c TryCustomSelectCard 5인자(+ bool cancelable) 메서드 뼈대를 커서 위치에 삽입합니다"/>
             <Button x:Name="BtnClose" DockPanel.Dock="Right" Content="닫기" Width="80" Height="30" IsCancel="True" Click="OnClose"/>
             <TextBlock x:Name="TxtState" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="12,0,0,0"
                        FontSize="11" Foreground="{DynamicResource SubtleFg}"/>

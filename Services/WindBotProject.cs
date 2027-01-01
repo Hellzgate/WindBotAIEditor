@@ -22,11 +22,19 @@ namespace WindBotAIEditor.Services
 
         public WindBotProject(string root) => Root = root;
 
+        /// <summary>R16: 이 프로젝트의 런타임 타깃. Iceygo = 포터블 runtime\windbot-iceygo 루트.</summary>
+        public BuildTarget Target { get; set; } = BuildTarget.Legacy;
+
+        /// <summary>포터블(iceygo) 런타임 루트인가.</summary>
+        public bool IsPortable => Target == BuildTarget.Iceygo;
+
         public string BotsJson => Path.Combine(Root, "bots.json");
         public string DecksDir => Path.Combine(Root, "Decks");
         public string ExecutorsDir => Path.Combine(Root, "Executors");
         public string DialogsDir => Path.Combine(Root, "Dialogs");
+        public string SidesDir => Path.Combine(Root, "Sides");
         public string WindBotExe => Path.Combine(Root, "WindBot.exe");
+        public string WindBotConfig => Path.Combine(Root, "WindBot.exe.config");
         public string ExecutorBaseDll => Path.Combine(Root, "ExecutorBase.dll");
         public string YgoSharpOcgDll => Path.Combine(Root, "YGOSharp.OCGWrapper.dll");
         public string YgoSharpNetDll => Path.Combine(Root, "YGOSharp.Network.dll");
@@ -165,6 +173,120 @@ namespace WindBotAIEditor.Services
         }
 
         public List<Issue> Validate()
+        {
+            return IsPortable ? ValidatePortable() : ValidateLegacy();
+        }
+
+        /// <summary>
+        /// R16 포터블(iceygo) 런타임 검증 — bots.json/ExecutorBase.dll 은 없다.
+        /// 필수: WindBot.exe · WindBot.exe.config · .NET 4.8 · csc.exe · Executors/Decks/Sides/Dialogs · Sides/*.json 무결성.
+        /// </summary>
+        public List<Issue> ValidatePortable()
+        {
+            var issues = new List<Issue>();
+
+            if (!File.Exists(WindBotExe))
+                issues.Add(new Issue { Level = "error", Message = $"WindBot.exe 없음: {WindBotExe}" });
+            else
+                issues.Add(new Issue { Level = "ok", Message = "WindBot.exe 확인" });
+
+            if (!File.Exists(WindBotConfig))
+                issues.Add(new Issue { Level = "error", Message = "WindBot.exe.config 없음 — net48 런타임 설정" });
+            else
+                issues.Add(new Issue { Level = "ok", Message = "WindBot.exe.config 확인" });
+
+            if (!RuntimeLocator.IsDotNet48Installed(out var release))
+                issues.Add(new Issue { Level = "error", Message = ".NET Framework 4.8 런타임이 필요합니다 (NDP\\v4\\Full Release=" + release + " < 528040)" });
+            else
+                issues.Add(new Issue { Level = "ok", Message = ".NET Framework 4.8 확인 (Release " + release + ")" });
+
+            if (!File.Exists(RuntimeLocator.CscPath))
+                issues.Add(new Issue { Level = "error", Message = "csc.exe 없음: " + RuntimeLocator.CscPath });
+            else
+                issues.Add(new Issue { Level = "ok", Message = "csc.exe 확인 (C#5 컴파일러)" });
+
+            foreach (var dir in new[] { DecksDir, DialogsDir, ExecutorsDir, SidesDir })
+            {
+                if (Directory.Exists(dir))
+                    issues.Add(new Issue { Level = "ok", Message = Path.GetFileName(dir) + "/ 확인" });
+                else
+                    issues.Add(new Issue { Level = "warn", Message = Path.GetFileName(dir) + "/ 폴더 없음: " + dir });
+            }
+
+            var executors = ListExecutors();
+            issues.Add(new Issue
+            {
+                Level = executors.Length > 0 ? "ok" : "info",
+                Message = $"Executors: {executors.Length}개" + (executors.Length > 0 ? " → " + string.Join(", ", executors) : " (비어 있음)")
+            });
+
+            // 덱 장수 검사
+            var checkedDecks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void CheckDeck(string deckPath)
+            {
+                if (!checkedDecks.Add(deckPath)) return;
+                try
+                {
+                    var content = File.ReadAllText(deckPath, Encoding.UTF8);
+                    var (main, extra, side) = CountDeck(content);
+                    var name = Path.GetFileName(deckPath);
+                    if (main < 40 || main > 60)
+                        issues.Add(new Issue { Level = "warn", Message = $"덱 '{name}' 메인 덱 {main}장 (정상 40~60장)" });
+                    if (extra > 15)
+                        issues.Add(new Issue { Level = "warn", Message = $"덱 '{name}' 엑스트라 덱 {extra}장 (최대 15장)" });
+                    if (side > 15)
+                        issues.Add(new Issue { Level = "warn", Message = $"덱 '{name}' 사이드 덱 {side}장 (최대 15장)" });
+                }
+                catch (Exception ex)
+                {
+                    issues.Add(new Issue { Level = "warn", Message = $"덱 '{Path.GetFileName(deckPath)}' 읽기 실패: {ex.Message}" });
+                }
+            }
+
+            foreach (var d in ListDecks())
+                CheckDeck(Path.Combine(DecksDir, d));
+
+            // Sides/*.json 스키마 v1 + 대응 덱 무결성
+            if (Directory.Exists(SidesDir))
+            {
+                var sideFiles = Directory.GetFiles(SidesDir, "*.json");
+                issues.Add(new Issue { Level = "info", Message = $"Sides: {sideFiles.Length}개 파일" });
+                foreach (var sf in sideFiles)
+                {
+                    var fn = Path.GetFileName(sf);
+                    if (!SideboardRulesService.TryLoad(sf, out var doc, out var err))
+                    {
+                        issues.Add(new Issue { Level = "error", Message = $"사이드 '{fn}' 로드 실패: {err}" });
+                        continue;
+                    }
+                    var shortName = Path.GetFileNameWithoutExtension(sf);
+                    var deckPath = Path.Combine(DecksDir, "AI_" + shortName + ".ydk");
+                    var deckText = File.Exists(deckPath) ? SafeRead(deckPath) : null;
+                    var vr = SideboardRulesService.ValidateAgainstDeck(doc, deckText);
+                    if (deckText == null)
+                        vr.Warnings.Add("대응 덱 없음: AI_" + shortName + ".ydk");
+                    if (vr.Errors.Count == 0)
+                        issues.Add(new Issue
+                        {
+                            Level = "ok",
+                            Message = $"사이드 '{fn}' 스키마 v1 · 규칙 {doc.Rules.Count}개" +
+                                      (vr.Warnings.Count > 0 ? " (경고 " + vr.Warnings.Count + ")" : " · 무결성 OK")
+                        });
+                    else
+                        foreach (var e in vr.Errors.Take(5))
+                            issues.Add(new Issue { Level = "error", Message = $"사이드 '{fn}': {e}" });
+                }
+            }
+
+            return issues;
+        }
+
+        private static string SafeRead(string path)
+        {
+            try { return File.ReadAllText(path, Encoding.UTF8); } catch { return ""; }
+        }
+
+        private List<Issue> ValidateLegacy()
         {
             var issues = new List<Issue>();
 

@@ -1,7 +1,7 @@
 ﻿# WindBot AI 에디터 — 사용설명서
 
-> 대상: EDOPro(WindBot Ignite)에서 **커스텀 AI 봇**을 만들고 싶은 사용자
-> 버전: 앱 1.15.0 · 규칙 스키마 13 · 문서 갱신 2026-12-22
+> 대상: EDOPro(WindBot Ignite)·iceygo에서 **커스텀 AI 봇**을 만들고 싶은 사용자
+> 버전: 앱 1.17.0 · 규칙 스키마 13 · 문서 갱신 2027-01-01 (R17)
 > 지원: **Windows**(편집기 + WindBot) · **Android**(WindBot 내장, 같은 봇 패키지 사용)
 
 ---
@@ -31,6 +31,57 @@
 
 ---
 
+## 0-R17. R17 빠른 안내 — 작업 JSON 원클릭 열람 (v1.17.0)
+
+- **`프로필:` 드롭다운** (`⚙ AI 설정` → `0. 기본 · 전역` → **엔진** 줄 오른쪽):
+  현재 런타임의 `Executors\_src\*.rules.json` 을 이름순으로 보여 줍니다. 고르면 바로 열리고(미저장 변경 시 저장 확인),
+  옆의 **`↻`** 버튼으로 다시 스캔합니다. `.bak*` 파일은 목록에서 빠집니다.
+  포터블 모드에서는 번들 사본 `runtime\windbot-iceygo\Executors\_src\*.rules.json` 을 열고, 저장하면 그 사본이 갱신됩니다.
+- **`--rebuild-runtime-manifest <runtimeDir>`**: 런타임 폴더 전체 파일로 `manifest.json` 을 다시 만듭니다.
+  `Executors\_src\*.rules.json` 정본은 포함하고 `.bak*` · `.pdb` · `.log` · `.build.json` · `.cs` 는 건너뛰며 경고(exit 1)합니다.
+  이후 `--runtime-check --iceygo-exe <runtimeDir>\WindBot.exe` 로 MD5 일치를 확인합니다.
+- **iceygo 코드젠**: `FieldHasThemeRaceXyz` 종족 비트 검사를 `(((ulong)(uint)c.Race) & race)` 로 캐스팅해
+  iceygo(`ClientCard.Race` int) 와 legacy(ulong) 양쪽에서 컴파일됩니다. `--uicheck` 는 **41/41**(`profilePicker R17` 포함)입니다.
+
+## 0-R16. R16 빠른 안내 — 포터블 번들 · 새 탭 (2027-01-01)
+
+### 포터블 번들 `runtime\windbot-iceygo\` (EDOPro 무수정)
+ZIP 을 풀면 `WindBotAIEditor.exe` 옆에 **`runtime\windbot-iceygo\`** 가 함께 들어 있습니다.
+
+| 파일/폴더 | 하는 일 |
+|---|---|
+| `WindBot.exe` · `WindBot.exe.config` | iceygo 엔진(net48, MD5 `9D38BC4F…`) |
+| `manifest.json` | 파일별 크기·MD5 — `[런타임 자가 점검]`·`--bundle-verify` 가 대조 |
+| `Decks\` · `Dialogs\` · `Executors\` | 기본 덱 · 대사 · 배포용 실행기 DLL |
+| `Sides\*.json` | BO3 자동 사이딩 (SG·DTW·Amazoness·ChaosRitual·RadiantTyphoon·Ryzeal 6종) |
+
+- **EDOPro 설치본은 읽기만 합니다.** 포터블 모드에서 빌드한 DLL 은 `runtime\windbot-iceygo\Executors\` 에만 생기고,
+  `D:\edopro\WindBot\...` 에는 쓰지 못하게 write-guard 가 막습니다.
+- EDOPro 폴더가 없어도 됩니다(CDB 미연결 → 카드명 검색·자동 내성 스캔만 생략, 규칙 편집·컴파일·사이딩 저장은 정상).
+- 런타임 모드(포터블 iceygo ↔ 기존 EDOPro 레거시)는 5번 **[런타임 · 검증 · 배포]** 탭에서 전환합니다.
+  처음 실행 시 앱 옆에 `runtime\windbot-iceygo\WindBot.exe` 가 있으면 포터블이 자동 선택됩니다.
+- 상단 카드 DB 표시는 **실제 연결 수** 기준입니다(예: `카드DB 64개 · EDOPro · D:\edopro (읽기 전용)`).
+  후보 cdb 가 64개를 넘으면 우선순위 상위 64개만 열고 5번 탭에 `64개 로드 (후보 128개 중 상위 64개)` 로 표시합니다.
+
+### 새 화면 구조
+- 최상위 **6탭**: 덱 / ⚙ AI 설정 / 봇 목록 (로비 AI) / 봇 대사 / 카드 DB / Lua / **런타임 · 검증 · 배포**
+- ⚙ AI 설정 안의 규칙 서브탭 **7개**: `0. 기본 · 전역` + ① 행동·조건 / ② 선택 규칙 / ③ 금지 규칙 /
+  ④ 트리거 / ⑤ 전개 루트 / **⑥ BO3 사이딩**
+- **⑥ BO3 사이딩**: `Sides\<덱이름>.json` 을 표에서 편집합니다. 조건(다음 듀얼 G2/G3 · 직전 결과 Win/Lose/Draw ·
+  직전 선공 · 상대 신호 카드 ID + 최소 매치 수)과 교체(OUT 메인/엑스트라 → IN 사이드, 수량).
+  버튼은 **`사이드 불러오기` / `사이드 저장`**(원자적 저장 + `_backup` 자동 백업) / `덱 대비 검증`.
+  위에서부터 첫 매치 1개만 적용 · 매치 없으면 no-change · 스왑 1건이라도 실패하면 규칙 전체 거부.
+  이 탭에서는 하단 조건식 미리보기 바가 숨겨져 1100×700에서도 스왑 표와 검증 바가 넓게 보입니다.
+- **5번 런타임 · 검증 · 배포**: ① 런타임 모드/상태(경로·MD5·CDB 출처·`[런타임 자가 점검]`·`[직전 백업 복원]`)
+  ② 프로젝트 검증(`검증 실행`·`CDB 다시 열기`·`bots.json 백업`) ③ 실행 & 배포(`WindBot 실행`·`EDOPro 실행`·
+  **`봇 패키지 ZIP 내보내기`** — 2번 탭에서 이관, 레거시/포터블 선택).
+- **R15c 4대 기능 UI**: ① **빌드 타깃**(`iceygo (권장 · BO3)` / `legacy`, 하단 배지 `타깃: iceygo (포터블)` / `타깃: legacy`)
+  ② **헛발동 안전벨트**(`noopBlockCards`, 0. 기본·전역의 카드 ID 목록) ③ **자동 내성 4종 요약 + [분류 결과 보기]**
+  (완전내성·비대상·몬스터 효과·파괴내성, 공식 카드만) ④ **TryCustomSelectCard 상태 배지**(① 탭, 4인자/5인자/미선언 +
+  RawBody 4·5인자 스니펫). `FilterEffectImmune` 은 "상대 필드 앞면 몬스터 한정"으로 동작합니다.
+
+---
+
 ## 1. 이 앱이 하는 일
 
 EDOPro의 AI(WindBot Ignite)는 **덱마다 전용 실행기(DLL)** 가 필요합니다.
@@ -42,7 +93,7 @@ EDOPro의 AI(WindBot Ignite)는 **덱마다 전용 실행기(DLL)** 가 필요�
 
 | 구성 요소 | 설명 |
 |---|---|
-| **규칙 DSL** | ①행동 ②선택 ③금지 ④트리거 ⑤전개루트 — 5가지 표 |
+| **규칙 DSL** | ①행동 ②선택 ③금지 ④트리거 ⑤전개루트 ⑥BO3 사이딩 — 6가지 표 |
 | **조건(Condition)** | "상대 필드에 몬스터 2장 이상" 같은 판단식을 모든 규칙에 붙일 수 있음 |
 | **실행기** | `<엔진이름>Executor.dll` — WindBot이 폴더에서 읽어감 |
 | **봇 패키지** | DLL + 덱 + 대사 + `bots.json` 한 줄 + 설치 안내(7파일) |
@@ -93,18 +144,19 @@ EDOPro의 AI(WindBot Ignite)는 **덱마다 전용 실행기(DLL)** 가 필요�
 
 ## 4. 화면 구성
 
-최상위 **6개 탭**:
+최상위 **6개 탭** (R16):
 
 | 탭 | 역할 |
 |---|---|
-| **덱** | `.ydk` 열람·편집 (메인/엑스트라/사이드) |
-| **⚙ AI 설정** | 엔진 설정 + **규칙 서브탭 ①~⑤** + 생성/컴파일 + 규칙 요약 + 빌드 로그 |
-| **봇 목록 (로비 AI)** | `bots.json` 항목(이름/덱/난이도/마스터룰) 관리 + **배포용 ZIP** |
-| **봇 대사** | 대사 JSON 편집 |
-| **카드 DB / Lua** | 카드 검색·상세·스크립트 보기 |
-| **검증 / 실행** | 환경 검증 · 백업 · WindBot/EDOPro 실행 |
+| **덱** | `.ydk` 열람·편집 (메인/엑스트라/사이드) — 런타임 모드에 따라 `Decks\` 자동 전환 |
+| **⚙ AI 설정** | 엔진 설정 + **규칙 서브탭 0 + ①~⑥** + 생성/컴파일 + 타깃 배지 + 규칙 요약 + 빌드 로그 |
+| **봇 목록 (로비 AI)** | `bots.json` 항목 관리 (**레거시 EDOPro 전용** — 배포 ZIP 버튼은 5번 탭으로 이동) |
+| **봇 대사** | 대사 JSON 편집 (선택한 런타임의 `Dialogs\`) |
+| **카드 DB / Lua** | 카드 검색·상세·스크립트 보기 + 읽기 전용 CDB 출처 배지 + 자동 내성 스캔 보기 |
+| **런타임 · 검증 · 배포** | 런타임 모드/자가 점검/백업 복원 · 프로젝트 검증 · 실행 · 봇 패키지 ZIP 내보내기 |
 
-`⚙ AI 설정` 안의 규칙 서브탭: **① 행동 · 조건 / ② 선택 규칙 / ③ 금지 규칙 / ④ 트리거 / ⑤ 전개 루트**
+`⚙ AI 설정` 안의 규칙 서브탭 **7개**: **0. 기본 · 전역 / ① 행동 · 조건 / ② 선택 규칙 / ③ 금지 규칙 /
+④ 트리거 / ⑤ 전개 루트 / ⑥ BO3 사이딩**
 (설정 카드는 기본 **접힘** — `[설정 펼치기]` 로 엽니다. 좁은 창에서는 탭 내부가 스크롤됩니다.)
 
 ---
@@ -126,10 +178,14 @@ EDOPro의 AI(WindBot Ignite)는 **덱마다 전용 실행기(DLL)** 가 필요�
 
 ## 6. ⚙ AI 설정
 
-### 6-1. 설정 카드 (기본 접힘)
+### 6-1. 설정 카드 (`0. 기본 · 전역` 서브탭)
 
 | 항목 | 설명 |
 |---|---|
+| **빌드 타깃** | R16: `iceygo (권장 · BO3)` / `legacy (기존 EDOPro)` — [생성 + 컴파일] 이 어느 런타임용 DLL 을 만들지 선택. 하단 배지로 현재 타깃 표시 |
+| **프로필 (R17)** | 현재 런타임 `Executors\_src\*.rules.json` 원클릭 열기 드롭다운 + `↻` 새로고침 (`.bak*` 제외 · 툴팁에 크기·수정시각·경로) |
+| **헛발동 안전벨트** | R16: `noopBlockCards` — 컨텍스트 밖 헛발동을 막을 카드 ID 목록 |
+| **자동 내성 4종 요약** | R16: 완전내성·비대상·몬스터 효과·파괴내성 (공식 카드만) + **[분류 결과 보기]** 창(검색·재스캔). CDB 미연결 시 "스캔 생략" 표시 |
 | **엔진 / 설명** | 엔진 이름(=`<엔진>Executor.dll`, 덱은 `AI_<엔진>.ydk`) · 메모 |
 | **자유 플레이** | 표에 없는 상황에서 WindBot 기본 AI 가 하던 대로 움직임 (끄면 규칙에 적힌 것만) |
 | **효과번호 기록** | 발동/선택/옵션 결과를 **콘솔 + `duel-log.txt`** 에 남김 (디버깅용) |
@@ -156,7 +212,7 @@ EDOPro의 AI(WindBot Ignite)는 **덱마다 전용 실행기(DLL)** 가 필요�
 | 버튼 | 설명 |
 |---|---|
 | **규칙 저장 (JSON)** | `Executors\_src\<엔진>.rules.json` 로 저장 |
-| **규칙 불러오기** | 저장된 규칙 불러오기 |
+| **규칙 불러오기** | 저장된 규칙 불러오기 (또는 R17 `프로필:` 드롭다운에서 다른 `_src\*.rules.json` 선택) |
 | **소스 미리보기** | 생성될 C# 소스 보기 (컴파일 없이) |
 | **생성 + 컴파일** | **핵심** — 소스 생성 + `csc` 컴파일 → `Executors\<엔진>Executor.dll` |
 | **프리릴리즈 변환** | 프리릴리즈 카드 ID → 정규 ID 미리보기/적용 (`.bak` 백업) |
@@ -336,10 +392,13 @@ EDOPro의 AI(WindBot Ignite)는 **덱마다 전용 실행기(DLL)** 가 필요�
 |---|---|
 | **항목 추가 / 선택 삭제 / 선택 복제** | 표 관리 |
 | **선택 덱으로 자동 추가** | 현재 덱 이름으로 항목 생성 |
-| **배포용 ZIP 내보내기** | 아래 7파일 패키지 생성 |
 | **저장** | `bots.json` 에 반영 |
 
-### 12-1. 배포용 ZIP (7파일)
+> R16: **배포용 ZIP 내보내기** 버튼은 5번 `런타임 · 검증 · 배포` 탭으로 옮겨졌고,
+> 대화상자에서 **포터블 iceygo 패키지** 또는 **기존 EDOPro 설치 ZIP** 을 고릅니다.
+> 이 탭의 `bots.json` 은 레거시 EDOPro 로비 AI 전용입니다(포터블 iceygo 는 bots.json 불필요).
+
+### 12-1. 배포용 ZIP (7파일 · 레거시 모드)
 ```
 WindBot/Executors/<엔진>Executor.dll   실행기 (마지막 [생성 + 컴파일] 결과)
 WindBot/Decks/AI_<엔진>.ydk            덱
@@ -379,15 +438,18 @@ install.ps1                            자동 설치 (원본 보존 삽입 + 검
 
 ---
 
-## 15. 검증 / 실행
+## 15. 런타임 · 검증 · 배포 (5번 탭, R16)
 
-| 버튼 | 설명 |
-|---|---|
-| **검증 실행** | WindBot.exe·ExecutorBase.dll·bots.json·덱·엔진 연결 점검 (결과 목록) |
-| **bots.json 백업** | `.bak` 생성 |
-| **CDB 다시 열기** | cdb 재스캔 (카드 추가/업데이트 후) |
-| **WindBot 실행** | WindBot 단독 실행 (테스트용) |
-| **EDOPro 실행** | EDOPro 실행 |
+| 영역 | 버튼/표시 | 설명 |
+|---|---|---|
+| ① 런타임 모드 & 상태 | 런타임 모드 | `포터블 iceygo (권장 · BO3 사이딩 지원)` ↔ `기존 EDOPro WindBot (레거시)` |
+| | 실행 경로·MD5 / CDB 출처 | 감지된 `WindBot.exe` 경로·MD5 축약, 읽기 전용 CDB 경로·개수 |
+| | **런타임 자가 점검** | WindBot.exe·config·manifest.json MD5 · .NET 4.8 · csc.exe · 4개 디렉토리 · Sides 스키마/덱 무결성 |
+| | **직전 백업 복원** | `_backup\<시각>\` 스냅샷 목록에서 골라 MD5 확인 후 원복 (원복 전 상태도 자동 백업) |
+| ② 프로젝트 검증 | 검증 실행 / CDB 다시 열기 / bots.json 백업 | 모드별 검증(포터블은 bots.json·ExecutorBase 생략, Sides 포함) · cdb 재스캔 · 레거시 백업 |
+| ③ 실행 & 배포 | **WindBot 실행** | 포터블: `runtime\windbot-iceygo\WindBot.exe` 에 Deck/Dialog/SideRules 인자 전달 · 레거시: 기존 동작 |
+| | **EDOPro 실행** | EDOPro 설치본이 감지되면 활성 |
+| | **봇 패키지 ZIP 내보내기** | 레거시 ZIP 또는 포터블 iceygo ZIP(`runtime/windbot-iceygo/` 구조 + `설치방법.txt`) |
 
 ---
 
@@ -457,7 +519,8 @@ D-5. 로비에서 봇 선택
 
 | 증상 | 원인 / 해결 |
 |---|---|
-| 로비에 봇이 안 보임 | `bots.json` 문법 오류(쉼표/인용부호) 또는 재시작 안 함 → `error.log` 의 `WindBot Ignite` 확인 |
+| 로비에 봇이 안 보임 | (레거시 EDOPro) `bots.json` 문법 오류(쉼표/인용부호) 또는 재시작 안 함 → `error.log` 의 `WindBot Ignite` 확인. 포터블 iceygo 는 `bots.json` 미사용 |
+| 작업 JSON 이 프로필 드롭다운에 안 보임 | 현재 런타임의 `Executors\_src\*.rules.json` 인지 확인(`.bak*` 제외) → `↻` 새로고침 · 5번 탭에서 런타임 모드 확인 |
 | 덱이 랜덤으로 나옴 | `Decks\AI_<엔진>.ydk` 없음/이름 불일치 → 콘솔 `Deck not found, loading random` |
 | 규칙이 적용 안 됨 | [생성 + 컴파일] 안 했거나 EDOPro 재시작 안 함 |
 | 규칙이 엉뚱하게 동작 | ① 우선순위 충돌 · ② 조건 불충족 · ⑤ 루트 미충족 → 결정 로그로 확인 |
@@ -474,7 +537,7 @@ D-5. 로비에서 봇 선택
 ## 19. 고급: JSON · CLI
 
 ### 19-1. 규칙 JSON 직접 편집
-`Executors\_src\<엔진>.rules.json` — 스키마 **13**. 편집 후 앱에서 **규칙 불러오기 → 생성 + 컴파일**.
+`Executors\_src\<엔진>.rules.json` — 스키마 **13**. 편집 후 앱에서 **규칙 불러오기**(또는 R17 `프로필:` 드롭다운 선택) → **생성 + 컴파일**.
 (스키마 11~12 JSON 은 불러올 때 자동 마이그레이션됩니다.)
 
 ### 19-1-1. 스키마 13 DSL 확장
@@ -491,11 +554,15 @@ D-5. 로비에서 봇 선택
 ### 19-2. CLI (창 없이)
 ```
 WindBotAIEditor.exe --help                                  전체 명령 도움말
-WindBotAIEditor.exe --version                               앱 버전(1.15.0) · 규칙 스키마(13)
-WindBotAIEditor.exe --build <rules.json> <WindBot폴더> [--skip-preverify] [--cdb-root <폴더>]   규칙 → DLL
-WindBotAIEditor.exe --check <rules.json>                    C#5 컴파일 사전검증 (ProfileJsonGuard 적용)
-WindBotAIEditor.exe --gen   <rules.json> <out.cs> [WindBot] 소스만 생성
-WindBotAIEditor.exe --export <봇이름> <out.zip> <WindBot폴더>  봇 패키지
+WindBotAIEditor.exe --version                               앱 버전(1.17.0) · 규칙 스키마(13)
+WindBotAIEditor.exe --build <rules.json> [<WindBot폴더>] [--target legacy|iceygo] [--iceygo-exe <path>] [--out-dir <폴더>] [--skip-preverify] [--cdb-root <폴더>]   규칙 → DLL
+WindBotAIEditor.exe --check <rules.json> [--target legacy|iceygo]   C#5 컴파일 사전검증 (ProfileJsonGuard 적용)
+WindBotAIEditor.exe --gen   <rules.json> <out.cs> [WindBot] [--target legacy|iceygo]  소스만 생성
+WindBotAIEditor.exe --export <봇이름> <out.zip> [<WindBot폴더>] [--target legacy|iceygo]  봇 패키지 (iceygo = 포터블 ZIP)
+WindBotAIEditor.exe --runtime-check [--iceygo-exe <path>] [--json]   포터블 런타임 자가 점검 (exit 0/1)
+WindBotAIEditor.exe --bundle-verify <dist폴더|zip> [--json]          배포 번들 필수·금지 파일 + manifest MD5 검증
+WindBotAIEditor.exe --rebuild-runtime-manifest <runtimeDir>          런타임 manifest.json 재생성 (R17 · _src\*.rules.json 허용)
+WindBotAIEditor.exe --roundtrip <rules.json> <out.json>      GUI 로드→저장 무손실 왕복 검사
 WindBotAIEditor.exe --decktest <ydk>                        덱 검사 (임시 폴더 — 라이브 덱 미오염)
 WindBotAIEditor.exe --routetest <rules.json> [out.json]     루트 왕복 검사 (출력 기본 D: 우선)
 WindBotAIEditor.exe --uicheck [rules.json] [--only <필터>]   UI/컨트롤 점검 (HeadlessMode)
@@ -508,6 +575,8 @@ WindBotAIEditor.exe --prerelease <경로> [--convert]         프리릴리즈 �
 ```
 - 알 수 없는 `--플래그` 는 창을 띄우지 않고 stderr 안내 + **exit 2**.
 - `--build`/`--check` 는 `ProfileJsonGuard`·`ProfileLoader` 로 분석 덤프/형식 오류를 거부하고(exit 5), `--build` 는 csc(C#5) 사전검증 후 빌드합니다. CDB 0개면 명시적 경고.
+- R16: `--out-dir` 는 legacy 타깃에서도 출력(`_src\*.cs`·`.dll`·스탬프)을 지정 폴더로 격리합니다(실서비스 Executors 무수정 회귀 검증).
+  R17: `--uicheck` 는 **41종** 검사(`profilePicker R17` 포함), `--shot` 파일명은 `01-deck · 02~08-rules-0..6 · 09-bots · 10-dialogs · 11-cards · 12-runtime` 입니다.
 
 ---
 

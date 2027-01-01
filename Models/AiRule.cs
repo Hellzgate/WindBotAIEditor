@@ -358,6 +358,9 @@ namespace WindBotAIEditor.Models
         /// <summary>P1-9: 안정 규칙 식별자. 비어 있으면 코드젠이 내용 기반 안정 ID 를 자동 생성한다.</summary>
         public string RuleId { get; set; } = "";
 
+        /// <summary>R16: 선택 규칙 메모(문서화용 — 코드젠/판정에 영향 없음). GUI 무손실 왕복 보존용.</summary>
+        public string Note { get; set; } = "";
+
         /// <summary>
         /// P1-4: 공개/다중 선택 조기 완료 한도. Pick="finish" 일 때
         /// 남은 후보(cards.Count)가 이 값 이하이고 min == 0 이면 빈 목록을 반환해 선택을 끝낸다.
@@ -965,6 +968,10 @@ namespace WindBotAIEditor.Models
         /// <summary>2026-11-02: 포팅 스캐폴드 원본 경로(참고용)</summary>
         public string ScaffoldSource { get; set; } = "";
 
+        /// <summary>R16: 외부 스크립트 산출물이 남긴 선택적 deck 힌트 — 편집기에서는 미사용, 무손실 왕복 보존용(없으면 기록 안 함).</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Deck { get; set; }
+
         /// <summary>2026-11-02: 원본 실행기의 추가 using (예: System.Linq)</summary>
         public List<string> RawUsings { get; set; } = new List<string>();
 
@@ -1183,6 +1190,15 @@ namespace WindBotAIEditor.Models
         /// (예: 태양신의 수호자-갓 슬라임 101403073 — `EFFECT_INDESTRUCTABLE_EFFECT`)를 보완한다.
         /// </summary>
         public List<int> DestructibleImmuneCards { get; set; } = new List<int>();
+
+        /// <summary>
+        /// R15c (2027-01-01): 런타임 "헛발동 자동 학습" 안전벨트 대상 카드 목록 (opt-in).
+        /// 여기 등록된 카드는 발동 후 체인 종료 시점에 상대 몬스터 존 상태가 발동 전과 같으면(헛발동)
+        /// 그 턴 같은 보드 상태에서의 재발동을 엔진(OnPreActivate)이 자동 차단한다.
+        /// 예: 라의 익신룡-불사조 10000090/10000091 ③ (비-HOPT 1000 LP 제거 반복).
+        /// 기본 빈 목록 = 벨트 비활성(생성 코드의 학습 훅은 no-op).
+        /// </summary>
+        public List<int> NoopBlockCards { get; set; } = new List<int>();
 
     }
 
@@ -1849,6 +1865,7 @@ namespace WindBotAIEditor.Models
             NormalizeFreePlayProtectExtra(p);
             NormalizeSkipResistant(p);
             NormalizeDestructibleImmune(p);
+            NormalizeNoopBlockCards(p);
             NormalizeRoutes(p);
         }
 
@@ -1868,6 +1885,16 @@ namespace WindBotAIEditor.Models
                 if (id > 0 && !cleaned.Contains(id)) cleaned.Add(id);
             p.DestructibleImmuneCards = cleaned;
             if (p.SchemaVersion < AiProfile.CurrentSchemaVersion) p.SchemaVersion = AiProfile.CurrentSchemaVersion;
+        }
+
+        /// <summary>R15c: 헛발동 학습 벨트 대상 목록 정규화 — null/0/중복 제거(순서 유지).</summary>
+        public static void NormalizeNoopBlockCards(AiProfile? p)
+        {
+            if (p == null) return;
+            var cleaned = new List<int>();
+            foreach (var id in (p.NoopBlockCards ?? new List<int>()))
+                if (id > 0 && !cleaned.Contains(id)) cleaned.Add(id);
+            p.NoopBlockCards = cleaned;
         }
 
         public static void NormalizeSkipResistant(AiProfile? p)

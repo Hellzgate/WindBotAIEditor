@@ -246,15 +246,8 @@ namespace WindBotAIEditor.Services
         /// </summary>
         public static string? ResolveIceygoExe(WindBotProject? project, string? requested)
         {
-            string? raw = null;
-            if (!string.IsNullOrWhiteSpace(requested)) raw = requested;
-            else
-            {
-                var env = Environment.GetEnvironmentVariable("WINDBOT_ICEYGO_EXE");
-                if (!string.IsNullOrWhiteSpace(env)) raw = env;
-            }
-            if (string.IsNullOrWhiteSpace(raw)) return null;
-            try { return Path.GetFullPath(raw!.Trim()); } catch { return raw!.Trim(); }
+            // R16: 경로 해석 정본은 RuntimeLocator (CLI → 환경변수 → 설정 → 앱 옆 포터블 → null, legacy 폴백 금지)
+            return RuntimeLocator.ResolveIceygoExe(requested);
         }
 
         /// <summary>R10 Phase 2: iceygo 출력 디렉토리 — --out-dir 우선, 미지정 시 &lt;iceygo exe 폴더&gt;\Executors.</summary>
@@ -296,13 +289,32 @@ namespace WindBotAIEditor.Services
                     return new BuildResult { Ok = false, Log = "[iceygo] iceygo WindBot.exe 를 찾을 수 없습니다: " + resolvedIceygoExe };
 
                 executorsDir = ResolveIceygoOutDir(project, resolvedIceygoExe, outDir);
+                // R16: EDOPro 무수정 write-guard — 포터블 모드에서는 EDOPro 설치본 하위에 쓰지 않는다
+                if (RuntimeLocator.IsWriteBlocked(executorsDir))
+                    return new BuildResult { Ok = false, Log = RuntimeLocator.WriteBlockedMessage(executorsDir) };
                 // 안전 가드: 어떤 경우에도 legacy Executors\ 를 iceygo 출력으로 덮어쓰지 않는다
                 try
                 {
-                    var legacyDir = Path.GetFullPath(project.ExecutorsDir).TrimEnd('\\', '/');
                     var iceDir = Path.GetFullPath(executorsDir).TrimEnd('\\', '/');
-                    if (string.Equals(legacyDir, iceDir, StringComparison.OrdinalIgnoreCase))
-                        return new BuildResult { Ok = false, Log = "[iceygo] 출력 디렉토리가 legacy Executors 와 같습니다(덮어쓰기 금지): " + iceDir + " — --out-dir 로 격리하세요" };
+                    var legacyDirs = new List<string>();
+                    if (project.Target == BuildTarget.Legacy) legacyDirs.Add(project.ExecutorsDir);
+                    else
+                    {
+                        // 포터블 프로젝트(런타임 루트)면 _project.ExecutorsDir 는 곧 iceygo 출력이다 —
+                        // 대신 설정된 EDOPro 설치본의 WindBot\Executors 를 legacy 보호 대상으로 본다.
+                        var ed = AppSettings.Load().EdoproPath;
+                        if (!string.IsNullOrWhiteSpace(ed) && Directory.Exists(ed))
+                        {
+                            var wb = Path.Combine(ed, "WindBot");
+                            legacyDirs.Add(Path.Combine(Directory.Exists(wb) ? wb : ed, "Executors"));
+                        }
+                    }
+                    foreach (var ld in legacyDirs)
+                    {
+                        var legacyDir = Path.GetFullPath(ld).TrimEnd('\\', '/');
+                        if (string.Equals(legacyDir, iceDir, StringComparison.OrdinalIgnoreCase))
+                            return new BuildResult { Ok = false, Log = "[iceygo] 출력 디렉토리가 legacy Executors 와 같습니다(덮어쓰기 금지): " + iceDir + " — --out-dir 로 격리하세요" };
+                    }
                 }
                 catch { }
                 Directory.CreateDirectory(executorsDir);
@@ -311,8 +323,30 @@ namespace WindBotAIEditor.Services
             {
                 if (!File.Exists(project.ExecutorBaseDll))
                     return new BuildResult { Ok = false, Log = "ExecutorBase.dll 이 없습니다. WindBot 폴더를 확인하세요." };
-                project.EnsureExecutorsDir();
-                executorsDir = project.ExecutorsDir;
+                if (!string.IsNullOrWhiteSpace(outDir))
+                {
+                    // R16 보정: legacy 타깃도 --out-dir 를 지원한다(참조는 project 의 ExecutorBase/YGOSharp 를 읽기 전용으로 쓰고
+                    // 출력 .cs/.dll/스탬프만 지정 폴더에 만든다 → 실서비스 Executors 무수정 회귀 검증용).
+                    executorsDir = Path.GetFullPath(outDir!.Trim());
+                    if (RuntimeLocator.IsWriteBlocked(executorsDir))
+                        return new BuildResult { Ok = false, Log = RuntimeLocator.WriteBlockedMessage(executorsDir) };
+                    try
+                    {
+                        var outFull = executorsDir.TrimEnd('\\', '/');
+                        var liveExec = Path.GetFullPath(project.ExecutorsDir).TrimEnd('\\', '/');
+                        if (string.Equals(outFull, liveExec, StringComparison.OrdinalIgnoreCase))
+                            return new BuildResult { Ok = false, Log = "[legacy] 출력 디렉토리가 실제 Executors 와 같습니다(덮어쓰기 금지): " + outFull + " — --out-dir 로 격리하세요" };
+                    }
+                    catch { }
+                    Directory.CreateDirectory(executorsDir);
+                }
+                else
+                {
+                    if (RuntimeLocator.IsWriteBlocked(project.ExecutorsDir))
+                        return new BuildResult { Ok = false, Log = RuntimeLocator.WriteBlockedMessage(project.ExecutorsDir) };
+                    project.EnsureExecutorsDir();
+                    executorsDir = project.ExecutorsDir;
+                }
             }
 
             var workDir = Path.Combine(executorsDir, "_src");

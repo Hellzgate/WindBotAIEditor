@@ -32,6 +32,123 @@ namespace WindBotAIEditor.Services
             public bool Ok => Error.Length == 0;
         }
 
+        /// <summary>R16: 배포 패키지 모드 — 기존 EDOPro 설치 ZIP(레거시) / 포터블 iceygo 런타임 번들.</summary>
+        public enum BotExportMode
+        {
+            LegacyEdopro,
+            IceygoPortable
+        }
+
+        public static Result Export(WindBotProject project, BotEntry bot, string zipPath, BotExportMode mode)
+        {
+            return mode == BotExportMode.IceygoPortable
+                ? ExportPortable(project, bot, zipPath)
+                : Export(project, bot, zipPath);
+        }
+
+        /// <summary>
+        /// R16 포터블 iceygo 패키지:
+        /// runtime/windbot-iceygo/{Executors/&lt;Cls&gt;.dll, Decks/AI_&lt;engine&gt;.ydk, Sides/&lt;short&gt;.json?, Dialogs/&lt;dialog&gt;.json?}
+        /// + 설치방법.txt (포터블 번들 폴더에 압축 해제 안내 · EDOPro 무수정 명시).
+        /// </summary>
+        public static Result ExportPortable(WindBotProject project, BotEntry bot, string zipPath)
+        {
+            var res = new Result { ZipPath = zipPath };
+            var engine = (bot.Deck ?? "").Trim();
+            if (engine.Length == 0) engine = (bot.Name ?? "").Trim();
+            if (engine.Length == 0) return Fail("봇에 덱(엔진) 이름이 없습니다.");
+
+            var cls = RuleCodeGen.ClassName(engine);
+            var dll = Path.Combine(project.ExecutorsDir, cls + ".dll");
+            if (!File.Exists(dll)) return Fail("실행기가 없습니다: " + dll + " (먼저 [생성 + 컴파일])");
+
+            var deck = Path.Combine(project.DecksDir, "AI_" + engine + ".ydk");
+            if (!File.Exists(deck)) return Fail("덱 파일이 없습니다: " + deck);
+
+            var shortName = SideboardRulesService.DeckShortName(engine);
+            var side = Path.Combine(project.SidesDir, shortName + ".json");
+            var hasSide = File.Exists(side);
+
+            var dialogFile = ReadDialogFile(project, engine);
+            var dialog = dialogFile.Length > 0 ? Path.Combine(project.DialogsDir, dialogFile + ".json") : "";
+            if (dialog.Length > 0 && !File.Exists(dialog)) dialog = "";
+            if (dialog.Length == 0) dialogFile = "";
+
+            var temp = PluginBuilder.CreateTempWorkDir("wbbot-iceygo");
+            try
+            {
+                var rt = Path.Combine(temp, "runtime", "windbot-iceygo");
+                Directory.CreateDirectory(Path.Combine(rt, "Executors"));
+                Directory.CreateDirectory(Path.Combine(rt, "Decks"));
+                File.Copy(dll, Path.Combine(rt, "Executors", cls + ".dll"));
+                res.Files.Add("runtime/windbot-iceygo/Executors/" + cls + ".dll");
+                File.Copy(deck, Path.Combine(rt, "Decks", "AI_" + engine + ".ydk"));
+                res.Files.Add("runtime/windbot-iceygo/Decks/AI_" + engine + ".ydk");
+                if (hasSide)
+                {
+                    Directory.CreateDirectory(Path.Combine(rt, "Sides"));
+                    File.Copy(side, Path.Combine(rt, "Sides", shortName + ".json"));
+                    res.Files.Add("runtime/windbot-iceygo/Sides/" + shortName + ".json");
+                }
+                if (dialogFile.Length > 0)
+                {
+                    Directory.CreateDirectory(Path.Combine(rt, "Dialogs"));
+                    File.Copy(dialog, Path.Combine(rt, "Dialogs", dialogFile + ".json"));
+                    res.Files.Add("runtime/windbot-iceygo/Dialogs/" + dialogFile + ".json");
+                }
+
+                WriteText(Path.Combine(temp, "설치방법.txt"), PortableReadme(bot.Name ?? engine, engine, cls, shortName, hasSide, dialogFile));
+                res.Files.Add("설치방법.txt");
+
+                var dir = Path.GetDirectoryName(Path.GetFullPath(zipPath));
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                if (File.Exists(zipPath)) File.Delete(zipPath);
+                ZipFile.CreateFromDirectory(temp, zipPath, CompressionLevel.Optimal, false);
+                return res;
+            }
+            catch (Exception ex)
+            {
+                return Fail(ex.Message);
+            }
+            finally
+            {
+                try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch { }
+            }
+        }
+
+        private static string PortableReadme(string botName, string engine, string cls, string shortName, bool hasSide, string dialogFile)
+        {
+            var lines = new List<string>
+            {
+                "[" + botName + "] 포터블 iceygo 봇 패키지 — 설치 안내",
+                "================================================================",
+                "",
+                "이 패키지는 기존 EDOPro 설치본을 수정하지 않습니다.",
+                "WindBotAIEditor 포터블 번들 폴더(= WindBotAIEditor.exe 가 있는 폴더)에",
+                "그대로 압축을 풀면 runtime\\windbot-iceygo\\ 아래에 파일이 들어갑니다.",
+                "",
+                "■ 이 ZIP 안에 들어있는 것",
+                "  runtime\\windbot-iceygo\\Executors\\" + cls + ".dll   ← AI 두뇌(iceygo용 실행기)",
+                "  runtime\\windbot-iceygo\\Decks\\AI_" + engine + ".ydk  ← 봇이 쓰는 덱",
+                "  " + (hasSide ? "runtime\\windbot-iceygo\\Sides\\" + shortName + ".json       ← BO3 자동 사이딩 규칙" : "(사이딩 규칙 없음 — G2/G3 에도 덱 변경 없음)"),
+                "  " + (dialogFile.Length > 0 ? "runtime\\windbot-iceygo\\Dialogs\\" + dialogFile + ".json      ← 봇 대사" : "(대사 파일 없음)"),
+                "  설치방법.txt                          ← 지금 읽고 있는 이 파일",
+                "",
+                "■ 설치 방법",
+                "  1. WindBotAIEditor 포터블 번들 폴더를 엽니다 (WindBotAIEditor.exe 가 있는 폴더).",
+                "  2. 이 ZIP 을 같은 폴더에 풀면 runtime\\ 폴더가 합쳐집니다(기존 WindBot.exe 유지).",
+                "  3. WindBotAIEditor.exe 를 실행하고 [런타임 · 검증 · 배포] → [런타임 자가 점검] 을 누릅니다.",
+                "  4. 덱 목록에서 AI_" + engine + " 덱을 선택하고 [생성 + 컴파일] 로 실행기를 빌드합니다.",
+                "  5. EDOPro 폴더는 건드리지 않았습니다 — 원래 쓰던 EDOPro 는 그대로 동작합니다.",
+                "",
+                "■ 주의",
+                "  * WindBot 은 시작 시 Executors\\*.dll 과 덱을 한 번만 읽습니다 → DLL 교체 후에는 새 방/재시작이 필요합니다.",
+                "  * 이 패키지는 WindBot.exe 자체를 포함하지 않습니다. 포터블 번들의 runtime\\windbot-iceygo\\WindBot.exe 를 사용합니다.",
+                "  * BO3 자동 사이딩은 Sides\\" + shortName + ".json 이 있을 때만 동작합니다(없으면 no-change).",
+            };
+            return string.Join("\r\n", lines);
+        }
+
         public static Result Export(WindBotProject project, BotEntry bot, string zipPath)
         {
             var res = new Result { ZipPath = zipPath };

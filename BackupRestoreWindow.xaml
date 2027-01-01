@@ -1,0 +1,30 @@
+<Window x:Class="WindBotAIEditor.BackupRestoreWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="런타임 백업 · 원복" Height="440" Width="620"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBg}" Foreground="{DynamicResource TextFg}" FontSize="13">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+            <Button DockPanel.Dock="Right" Content="새로고침" Click="OnRefresh"/>
+            <TextBlock x:Name="TxtBackupRoot" VerticalAlignment="Center" Foreground="{DynamicResource SubtleFg}"
+                       FontSize="11" TextTrimming="CharacterEllipsis" Text="_backup"/>
+        </DockPanel>
+        <ListBox Grid.Row="1" x:Name="ListSnapshots" DisplayMemberPath="Name" SelectionChanged="OnSnapshotSelected"
+                 ToolTip="스냅샷을 선택하면 포함된 파일과 MD5 검증 상태가 표시됩니다"/>
+        <TextBox Grid.Row="2" x:Name="TxtBackupDetail" Height="96" Margin="0,6,0,6" IsReadOnly="True" FontFamily="Consolas"
+                 FontSize="11" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                 Background="{DynamicResource InputBg}" Foreground="{DynamicResource TextFg}" BorderBrush="{DynamicResource BorderBrush2}"/>
+        <DockPanel Grid.Row="3">
+            <Button DockPanel.Dock="Right" Content="닫기" Width="80" Click="OnClose"/>
+            <Button DockPanel.Dock="Right" x:Name="BtnRestore" Content="선택 백업으로 원복 (MD5 확인)" Margin="0,0,8,0" Click="OnRestore"/>
+            <TextBlock x:Name="TxtBackupState" VerticalAlignment="Center" Foreground="{DynamicResource SubtleFg}" FontSize="11" TextWrapping="Wrap"/>
+        </DockPanel>
+    </Grid>
+</Window>

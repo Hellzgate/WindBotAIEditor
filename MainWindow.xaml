@@ -192,7 +192,7 @@
                     <!-- 설정 카드 (2열) — 창이 좁거나 낮으면 세로 스크롤로 접근 -->
 
                     <!-- ================= 규칙 서브탭 (B-9: ①~⑤ 는 ⚙ AI 설정 하위) ================= -->
-                    <TabControl x:Name="RuleTabs" Grid.Row="1" Margin="0,0,0,6">
+                    <TabControl x:Name="RuleTabs" Grid.Row="1" Margin="0,0,0,6" SelectionChanged="OnRuleTabChanged">
                         <TabControl.Resources>
                             <!-- 서브탭은 최상위 탭보다 조금 크게 + 선택 시 강조색 밑줄 (테마 브러시만 사용) -->
                             <Style TargetType="TabItem">
@@ -261,17 +261,45 @@
                                             <Border Background="{DynamicResource SectionHeadBg}" CornerRadius="3" Padding="8,4" Margin="0,0,0,8">
                                                 <TextBlock Text="엔진 / 봇" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource SubtleFg}"/>
                                             </Border>
+                                            <!-- R16: 빌드 타깃 (iceygo 권장 · BO3 / legacy 기존 EDOPro) -->
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*" MinWidth="150"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="빌드 타깃" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
+                                                <ComboBox Grid.Column="1" x:Name="CmbBuildTarget" Style="{DynamicResource ThemedComboBox}"
+                                                          DisplayMemberPath="Label" SelectedValuePath="Id"
+                                                          SelectionChanged="OnBuildTargetChanged"
+                                                          ToolTip="[생성 + 컴파일] 이 어느 런타임용 DLL 을 만들지 선택합니다 — iceygo(권장·BO3 사이딩) / legacy(기존 EDOPro WindBot)"/>
+                                                <TextBlock Grid.Column="2" x:Name="TxtBuildTargetHint" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                           FontSize="11" Foreground="{DynamicResource HintFg}" Text="런타임 모드 연동"/>
+                                            </Grid>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
-                                                    <ColumnDefinition Width="*" MinWidth="110"/>
+                                                    <ColumnDefinition Width="*" MinWidth="70"/>
                                                     <ColumnDefinition Width="Auto"/>
-                                                    <ColumnDefinition Width="*" MinWidth="110"/>
+                                                    <ColumnDefinition Width="*" MinWidth="70"/>
+                                                    <!-- R17: 현재 런타임 Executors\_src\*.rules.json 원클릭 프로필 선택 (단일행 28px) -->
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="170"/>
+                                                    <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
                                                 <TextBlock Grid.Column="0" Text="엔진" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
                                                 <TextBox Grid.Column="1" x:Name="TxtEngineName" Text="MyDeck" TextChanged="OnEngineNameChanged"/>
                                                 <TextBlock Grid.Column="2" Text="설명" VerticalAlignment="Center" Margin="10,0,6,0"/>
                                                 <TextBox Grid.Column="3" x:Name="TxtEngineDesc" Text="커스텀 덱 AI"/>
+                                                <TextBlock Grid.Column="4" Text="프로필:" VerticalAlignment="Center" Margin="10,0,4,0"
+                                                           ToolTip="현재 런타임 Executors\_src\*.rules.json 목록 — 고르면 바로 엽니다"/>
+                                                <ComboBox Grid.Column="5" x:Name="CmbProjectProfiles" Height="28" MinHeight="28"
+                                                          Style="{DynamicResource ThemedComboBox}"
+                                                          DisplayMemberPath="DisplayName" ToolTip="{Binding ToolTipText}"
+                                                          SelectionChanged="OnProjectProfileSelected"/>
+                                                <Button Grid.Column="6" x:Name="BtnRefreshProfiles" Content="↻" Width="26" Height="28" MinHeight="28"
+                                                        Margin="4,0,0,0" Padding="0" Click="OnRefreshProjectProfiles"
+                                                        ToolTip="현재 런타임 Executors\_src\*.rules.json 목록 새로고침"/>
                                             </Grid>
                                             <WrapPanel Margin="0,8,0,0">
                                                 <CheckBox x:Name="ChkFreePlay" Content="자유 플레이" IsChecked="True" VerticalAlignment="Center"
@@ -579,9 +607,9 @@
                         <TextBlock Text="파괴 선택에서 파괴 내성 카드 제외" TextWrapping="Wrap" ToolTip="기본값: 켜짐"/>
                     </CheckBox>
                     <CheckBox x:Name="ChkSkipEffectImmune" IsChecked="True" Margin="0,8,0,0" VerticalAlignment="Center"
-                              ToolTip="② 선택 규칙의 기본값 — '효과를 받지 않는 카드'(예: 붉은 눈의 초월흑룡)를 대상 후보에서 제외합니다. **릴리스(hint=Release)는 제외하지 않습니다**(제물로는 쓸 수 있음). 목록이 비어 있으면 아무 동작도 하지 않습니다 (2026-11-02)"
+                              ToolTip="상대 필드 앞면 몬스터 한정 (자신 필드 보호) — ② 선택 규칙의 기본값: '효과를 받지 않는 카드'(예: 붉은 눈의 초월흑룡)를 상대 필드 앞면 몬스터존에서만 대상 후보 제외합니다 (R15c FilterEffectImmune). 릴리스(hint=Release)는 제외하지 않습니다. 목록이 비어 있으면 아무 동작도 하지 않습니다"
                               Checked="OnSkipEffectImmuneChanged" Unchecked="OnSkipEffectImmuneChanged">
-                        <TextBlock Text="효과 면역 카드 대상 제외 — 릴리스 제외" TextWrapping="Wrap" ToolTip="기본값: 켜짐"/>
+                        <TextBlock Text="효과 면역 카드 대상 제외 — 상대 필드 앞면 몬스터 한정 (자신 필드 보호)" TextWrapping="Wrap" ToolTip="기본값: 켜짐"/>
                     </CheckBox>
                     <CheckBox x:Name="ChkSkipEffectImmuneNegate" IsChecked="True" Margin="0,8,0,0" VerticalAlignment="Center"
                               ToolTip="[무효화 카드] 목록(뵐러·포영)이 [효과 면역 카드] 의 효과에 체인하는 것을 **발동 단계에서** 막습니다. 대상 후보가 그 카드 하나뿐(n=1)일 때도 카드를 아낍니다. 목록에 없는 카드(노모어벳 등)는 막지 않습니다 (2026-11-02)"
@@ -601,6 +629,41 @@
                                             <TextBlock Text="소환 존 · 표시 형식 · 금지 세부는 ①③ 탭의 각 규칙 행에서 지정합니다 (전역 설정 없음)"
                                                        Foreground="{DynamicResource HintFg}" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap"/>
                                             <TextBlock Text="현재 규칙 요약은 아래 [규칙 저장] 줄에 표시됩니다"
+                                                       Foreground="{DynamicResource HintFg}" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"/>
+
+                                            <!-- R16: R15c 엔진 안전장치 — ChkSameNameAliases 아래쪽(하단)에 배치해 뷰포트 불변식 보존 -->
+                                            <Border Background="{DynamicResource SectionHeadBg}" CornerRadius="3" Padding="8,4" Margin="0,10,0,6">
+                                                <TextBlock Text="R15c 엔진 안전장치" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource SubtleFg}"/>
+                                            </Border>
+                                            <TextBlock Text="헛발동 안전벨트 카드 (NoopBlockCards) — 이 카드들의 발동이 무의미한 상황(이미 적용/무효)이면 자동으로 건너뜁니다"
+                                                       Foreground="{DynamicResource HintFg}" FontSize="11" Margin="0,0,0,4" TextWrapping="Wrap"/>
+                                            <Grid Margin="0,0,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*" MinWidth="120"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="차단 카드" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                <controls:CardNameBox Grid.Column="1" x:Name="CardNoopBlock" AllowEmpty="True" EmptyLabel="(카드 검색)"
+                                                                      ToolTip="예) 10000090 / 10000091 — R15c 런타임 헛발동 자동 학습 안전벨트 대상"/>
+                                                <Button Grid.Column="2" Content="추가" Margin="6,0,0,0" Click="OnAddNoopBlock"
+                                                        ToolTip="선택한 카드를 헛발동 안전벨트 목록에 추가"/>
+                                                <Button Grid.Column="3" Content="비우기" Margin="6,0,0,0" Click="OnClearNoopBlock"
+                                                        ToolTip="헛발동 안전벨트 목록을 비웁니다"/>
+                                            </Grid>
+                                            <TextBlock x:Name="TxtNoopBlock" Margin="0,2,0,0" Text="(없음)" FontSize="11"
+                                                       Foreground="{DynamicResource HintFg}" TextTrimming="CharacterEllipsis"
+                                                       ToolTip="NoopBlockCards — 0장이면 생성 코드에 안전벨트 헬퍼를 방출하지 않습니다"/>
+                                            <DockPanel Margin="0,8,0,0">
+                                                <Button x:Name="BtnAutoImmunityPreview" DockPanel.Dock="Right" Content="분류 결과 보기…"
+                                                        Margin="8,0,0,0" Click="OnAutoImmunityPreview"
+                                                        ToolTip="40 CDB 자동 내성 4종(완전·비대상·몬스터효과·파괴) 분류 결과를 봅니다 — CDB 미연결이면 안전 폴백"/>
+                                                <TextBlock x:Name="TxtAutoImmunitySummary" VerticalAlignment="Center" FontSize="11"
+                                                           Foreground="{DynamicResource SubtleFg}" TextWrapping="Wrap"
+                                                           Text="자동 내성: CDB 미연결 (스캔 생략)"/>
+                                            </DockPanel>
+                                            <TextBlock Text="자동 내성 4종은 빌드 시 생성 코드에 자동 반영됩니다 — FilterEffectImmune 은 상대 필드 앞면 몬스터 한정(자신 필드 덤핑/특수소환 보호)"
                                                        Foreground="{DynamicResource HintFg}" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
                                     </Border>
@@ -627,6 +690,14 @@
                                     <Button Content="효과번호 갱신" Margin="8,0,0,0" Click="OnRefreshEffectDescs" ToolTip="B-45: 규칙에 쓰인 카드의 Lua(SetDescription) + duel-log 관측값으로 효과번호 후보를 다시 모읍니다 (5분마다 자동)"/>
                                     <Button x:Name="BtnRawBody" Content="원본 코드" Margin="8,0,0,0" Click="OnOpenRawBody"
                                             ToolTip="선택한 행의 rawBody(포팅 원본 C# 본문)를 보고 고칩니다 — [검증]을 통과해야 저장됩니다 (2026-11-02)"/>
+                                    <!-- R15c: TryCustomSelectCard 훅 상태 배지 -->
+                                    <Border x:Name="PnlRawHookStatus" Margin="8,0,0,0" Padding="6,2" CornerRadius="3"
+                                            Background="{DynamicResource SubtleBg}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1"
+                                            VerticalAlignment="Center"
+                                            ToolTip="rawMembers 에 TryCustomSelectCard 선언이 있으면 SelectCard 최상단 커스텀 선택 훅으로 승격됩니다 (4인자/5인자 지원)">
+                                        <TextBlock x:Name="TxtRawHookStatus" FontSize="11" Foreground="{DynamicResource SubtleFg}"
+                                                   Text="TryCustomSelectCard 미선언"/>
+                                    </Border>
                                     <TextBlock Text="우선순위 순서로 검사 — 첫 번째로 참인 행동만 실행" ToolTip="같은 카드에 규칙을 여러 개 두면 우선순위 순서로 조건을 검사합니다 (첫 번째로 참인 행동만 실행)" Foreground="{DynamicResource HintFg}" FontSize="11" VerticalAlignment="Center" Margin="10,0,0,0"/>
                                 </DockPanel>
 
@@ -1795,6 +1866,11 @@
                             </ScrollViewer>
                         </TabItem>
 
+                        <!-- ================= ⑥ BO3 사이딩 (R16) ================= -->
+                        <TabItem Header="⑥ BO3 사이딩">
+                            <controls:SideboardPanel x:Name="SidePanel"/>
+                        </TabItem>
+
                     </TabControl>
 
                     <!-- 2026-11-02 (B-80): 조건 **생성식 미리보기** — ①②③ 조건 그리드 공통(선택/편집 시 갱신).
@@ -1832,11 +1908,19 @@
                         <Grid Margin="0,6,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" x:Name="TxtRuleSummary" FontWeight="SemiBold"
+                            <!-- R16: 현재 빌드 타깃 상태 배지 (예: 타깃: iceygo (포터블) / 타깃: legacy) -->
+                            <Border Grid.Column="0" Background="{DynamicResource SubtleBg}" BorderBrush="{DynamicResource BorderBrush2}"
+                                    BorderThickness="1" CornerRadius="3" Padding="6,1" VerticalAlignment="Center"
+                                    ToolTip="[생성 + 컴파일] 이 어느 런타임용 DLL 을 만드는지 표시합니다">
+                                <TextBlock x:Name="TxtBuildTargetBadge" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource SubtleFg}" Text="타깃: legacy"/>
+                            </Border>
+                            <TextBlock Grid.Column="1" x:Name="TxtRuleSummary" Margin="10,0,0,0" FontWeight="SemiBold"
                                        Text="행동 0 · 선택 0 · 금지 0 · 트리거 0 · 선공 루트 0벌 / 후공 0벌"/>
-                            <TextBlock Grid.Column="1" x:Name="TxtProfilePath" Margin="14,0,0,0" VerticalAlignment="Center"
+                            <TextBlock Grid.Column="2" x:Name="TxtProfilePath" Margin="14,0,0,0" VerticalAlignment="Center"
                                        Foreground="{DynamicResource SubtleFg}" FontSize="11" TextTrimming="CharacterEllipsis"/>
                         </Grid>
                     </StackPanel>
@@ -1856,8 +1940,15 @@
                         <ColumnDefinition Width="200"/>
                     </Grid.ColumnDefinitions>
                     <DockPanel Grid.Column="0">
-                        <TextBlock DockPanel.Dock="Top" Margin="0,0,0,6" Foreground="{DynamicResource SubtleFg}"
-                                   Text="bots.json — EDOPro 로비의 'AI 리스트'에 표시되는 항목입니다."/>
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                            <Border DockPanel.Dock="Left" Padding="6,2" Margin="0,0,8,0" CornerRadius="3"
+                                    Background="{DynamicResource SubtleBg}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1">
+                                <TextBlock Text="레거시 EDOPro bots.json 전용" FontSize="11" Foreground="{DynamicResource SubtleFg}"
+                                           ToolTip="포터블 iceygo 런타임은 bots.json 을 쓰지 않습니다 (문구는 레거시 EDOPro 로비 AI 전용)"/>
+                            </Border>
+                            <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource SubtleFg}" TextTrimming="CharacterEllipsis"
+                                       Text="bots.json — EDOPro 로비의 'AI 리스트'에 표시되는 항목입니다."/>
+                        </DockPanel>
                         <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -1884,10 +1975,10 @@
                         <Button Content="항목 추가" Margin="0,0,0,6" Click="OnAddBot"/>
                         <Button Content="선택 삭제" Margin="0,0,0,6" Click="OnRemoveBot"/>
                         <Button Content="선택 복제" Margin="0,0,0,6" Click="OnDuplicateBot"/>
-                        <Button Content="선택 덱으로 자동 추가" Margin="0,0,0,8" Click="OnAddBotFromDeck"/>
-                        <Button Content="배포용 ZIP 내보내기" Margin="0,0,0,16" Click="OnExportBot"
-                                ToolTip="선택한 봇(실행기 DLL + 덱 + 대사 + bots.json 항목 + 설치 스크립트)을 ZIP 하나로 묶습니다"/>
+                        <Button Content="선택 덱으로 자동 추가" Margin="0,0,0,16" Click="OnAddBotFromDeck"/>
                         <Button Content="저장" Click="OnSaveBots" FontWeight="Bold" Background="{DynamicResource AccentBg}" Foreground="{DynamicResource AccentFg}"/>
+                        <TextBlock Margin="0,12,0,0" FontSize="11" Foreground="{DynamicResource HintFg}" TextWrapping="Wrap"
+                                   Text="배포용 ZIP 내보내기는 [런타임 · 검증 · 배포] 탭으로 이동했습니다"/>
                     </StackPanel>
                 </Grid>
             </TabItem>
@@ -1931,28 +2022,90 @@
 
             <!-- ================= 카드 DB / Lua ================= -->
             <TabItem Header="카드 DB / Lua">
-                <local:CardDbPanel x:Name="CardPanel"/>
-            </TabItem>
-
-            <!-- ================= 검증/실행 ================= -->
-            <TabItem Header="검증 / 실행">
-                <Grid Margin="8">
+                <Grid Margin="0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
-                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
-                        <Button Content="검증 실행" Click="OnValidate" FontWeight="Bold"/>
-                        <Button Content="bots.json 백업" Margin="8,0,0,0" Click="OnBackupBots"/>
-                        <Button Content="CDB 다시 열기" Margin="8,0,0,0" Click="OnReloadCdb"/>
-                    </StackPanel>
-                    <ListBox Grid.Row="1" x:Name="ListIssues" FontFamily="Consolas" FontSize="12"/>
-                    <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
-                        <Button Content="WindBot 실행" Click="OnRunWindBot"/>
-                        <Button Content="EDOPro 실행" Margin="8,0,0,0" Click="OnRunEDOPro"/>
-                        <TextBlock x:Name="TxtRunHint" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource SubtleFg}"/>
-                    </StackPanel>
+                    <DockPanel Grid.Row="0" Margin="8,8,8,0">
+                        <Button x:Name="BtnTabAutoImmunity" DockPanel.Dock="Right" Content="자동 내성 스캔 보기…"
+                                Click="OnAutoImmunityPreview"
+                                ToolTip="40 CDB 자동 내성 4종 분류 결과 창을 엽니다 (CDB 미연결이면 안전 폴백)"/>
+                        <Border DockPanel.Dock="Left" Padding="6,2" CornerRadius="3"
+                                Background="{DynamicResource SubtleBg}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1">
+                            <TextBlock x:Name="TxtCdbSourceBadge" FontSize="11" Foreground="{DynamicResource SubtleFg}"
+                                       Text="CDB 읽기 전용 · 출처 확인 중" TextTrimming="CharacterEllipsis"
+                                       ToolTip="CDB 는 항상 읽기 전용(ReadOnly)으로 엽니다 — 우선순위: CLI --cdb-root → 번들 cdb → EDOPro repositories/expansions"/>
+                        </Border>
+                    </DockPanel>
+                    <local:CardDbPanel Grid.Row="1" x:Name="CardPanel"/>
+                </Grid>
+            </TabItem>
+
+            <!-- ================= 런타임 · 검증 · 배포 (R16 개편) ================= -->
+            <TabItem Header="런타임 · 검증 · 배포">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- ① 런타임 모드 & 상태 -->
+                    <Border Grid.Row="0" Padding="10,8" Margin="0,0,0,8" CornerRadius="6"
+                            Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1">
+                        <StackPanel>
+                            <TextBlock Text="① 런타임 모드 &amp; 상태" FontWeight="Bold" Margin="0,0,0,6"/>
+                            <WrapPanel>
+                                <TextBlock Text="런타임 모드" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <ComboBox x:Name="CmbRuntimeMode" Width="320" Style="{DynamicResource ThemedComboBox}"
+                                          DisplayMemberPath="Label" SelectedValuePath="Id"
+                                          SelectionChanged="OnRuntimeModeChanged"
+                                          ToolTip="포터블 iceygo (권장 · BO3 자동 사이딩 지원) / 기존 EDOPro WindBot (레거시)"/>
+                                <Button x:Name="BtnRuntimeCheck" Content="런타임 자가 점검" Margin="10,0,0,0" Click="OnRuntimeCheck"
+                                        ToolTip="WindBot.exe · config · manifest MD5 · .NET 4.8 · csc.exe · Sides 무결성을 점검합니다"/>
+                                <Button x:Name="BtnRestoreBackup" Content="직전 백업 복원" Margin="6,0,0,0" Click="OnRestoreBackup"
+                                        ToolTip="런타임 _backup\&lt;시각&gt;\ 스냅샷 목록에서 선택 → MD5 확인 후 원복"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="TxtRuntimeExePath" Margin="0,6,0,0" FontSize="12"
+                                       Foreground="{DynamicResource TextFg}" TextWrapping="Wrap"
+                                       Text="WindBot.exe 경로 확인 중…"/>
+                            <TextBlock x:Name="TxtCdbSourceStatus" Margin="0,3,0,0" FontSize="12"
+                                       Foreground="{DynamicResource SubtleFg}" TextWrapping="Wrap"
+                                       Text="CDB 출처 확인 중…"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- ② 프로젝트 검증 -->
+                    <Border Grid.Row="1" Padding="10,8" Margin="0,0,0,8" CornerRadius="6"
+                            Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1">
+                        <DockPanel>
+                            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                                <TextBlock Text="② 프로젝트 검증" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                <Button Content="검증 실행" Click="OnValidate" FontWeight="Bold"/>
+                                <Button Content="bots.json 백업" Margin="8,0,0,0" Click="OnBackupBots"
+                                        ToolTip="레거시 EDOPro 모드 전용 (bots.json)"/>
+                                <Button Content="CDB 다시 열기" Margin="8,0,0,0" Click="OnReloadCdb"/>
+                            </WrapPanel>
+                            <ListBox x:Name="ListIssues" Height="120" MinHeight="70" FontFamily="Consolas" FontSize="12"/>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- ③ 실행 & 배포 -->
+                    <Border Grid.Row="2" Padding="10,8" CornerRadius="6" VerticalAlignment="Top"
+                            Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1">
+                        <StackPanel>
+                            <TextBlock Text="③ 실행 &amp; 배포" FontWeight="Bold" Margin="0,0,0,6"/>
+                            <WrapPanel>
+                                <Button Content="WindBot 실행" Click="OnRunWindBot"
+                                        ToolTip="현재 런타임 모드에 맞게 WindBot 을 실행합니다 — 포터블: runtime\windbot-iceygo\WindBot.exe (Deck/Dialog/SideRules) / 레거시: 기존 WindBot.exe"/>
+                                <Button Content="EDOPro 실행" Margin="8,0,0,0" Click="OnRunEDOPro"/>
+                                <Button x:Name="BtnExportBot" Content="봇 패키지 ZIP 내보내기" Margin="16,0,0,0" Click="OnExportBot"
+                                        ToolTip="봇 목록에서 선택한 항목을 ZIP 으로 내보냅니다 — 포터블 iceygo 패키지 / 기존 EDOPro 설치 ZIP 중 선택"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="TxtRunHint" Margin="0,6,0,0" VerticalAlignment="Center" Foreground="{DynamicResource SubtleFg}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
                 </Grid>
             </TabItem>
         </TabControl>
