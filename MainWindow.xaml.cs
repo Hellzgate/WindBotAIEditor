@@ -80,7 +80,6 @@ namespace WindBotAIEditor
         /// <summary>미저장 편집 여부 (--uicheck/테스트용 공개)</summary>
         public bool IsDirty => _isDirty;
 
-        private readonly ObservableCollection<BotEntry> _bots = new();
         private readonly ObservableCollection<ActionRule> _actions = new();
         private readonly ObservableCollection<ChoiceRule> _choices = new();
         private readonly ObservableCollection<ForbidRule> _forbids = new();
@@ -152,7 +151,6 @@ namespace WindBotAIEditor
             HeadlessMode = headless;
             InitializeComponent();
 
-            GridBots.ItemsSource = _bots;
             GridActions.ItemsSource = _actions;
             GridChoices.ItemsSource = _choices;
             GridForbids.ItemsSource = _forbids;
@@ -161,6 +159,16 @@ namespace WindBotAIEditor
             UpdateRouteTrackUi();
 
             CardPanel.ApplyCardRequested += OnApplyCardFromDb;
+            // R21: ⑥ BO3 사이딩 저장 성공 시에도 레거시 bots.json 자동 갱신(포터블은 서비스 no-op)
+            if (SidePanel != null)
+            {
+                SidePanel.Saved += (_, __) =>
+                {
+                    var eng = (TxtEngineName?.Text ?? "").Trim();
+                    var note = SyncLegacyBotsAfterSave(eng, eng);
+                    if (note.Length > 0) Status(note);
+                };
+            }
             StartEffectDescTimer();   // B-45: 효과번호 후보 로드 + 5분 자동 갱신
 
             CmbRps.ItemsSource = RpsChoices;
@@ -327,7 +335,6 @@ namespace WindBotAIEditor
             UpdateProfilePath();
             // B-24: 프리릴리즈 / 정규 카드 ID 매핑을 백그라운드에서 만든다 (UI 를 막지 않는다)
             if (!HeadlessMode) PreReleaseCatalog.Instance.StartScan(edopro);
-            LoadBots();
             LoadDecks();
             RefreshDialogFiles();
             UpdatePreReleaseWarning();
@@ -600,7 +607,7 @@ namespace WindBotAIEditor
                 MessageBox.Show("저장 실패: " + err, "오류");
                 return;
             }
-            Status("규칙 저장: " + path);
+            Status("규칙 저장: " + path + AppendNote(TakeLegacyBotsSyncNote()));
             if (!HeadlessMode) MessageBox.Show("저장했습니다." + Environment.NewLine + path, "규칙 저장");
         }
 
@@ -741,7 +748,7 @@ namespace WindBotAIEditor
                 Status("규칙 저장 실패: " + err);
                 return;
             }
-            Status("규칙 저장(Ctrl+S): " + ProfilePath);
+            Status("규칙 저장(Ctrl+S): " + ProfilePath + AppendNote(TakeLegacyBotsSyncNote()));
         }
 
         private void OnLoadProfile(object sender, RoutedEventArgs e)
@@ -944,7 +951,7 @@ namespace WindBotAIEditor
             if (res.Ok)
             {
                 // 규칙 파일은 빌드 직전(SaveProfileObject)에 이미 원자적으로 저장되었다.
-                Status("엔진 빌드 성공: " + Path.GetFileName(res.OutputPath) + "  (WindBot 재시작 필요)");
+                Status("엔진 빌드 성공: " + Path.GetFileName(res.OutputPath) + "  (WindBot 재시작 필요)" + AppendNote(TakeLegacyBotsSyncNote()));
                 UpdateProfilePath();
                 RefreshProjectProfiles();   // R17: 빌드 후 _src 프로필 목록 갱신
             }
@@ -1112,6 +1119,8 @@ namespace WindBotAIEditor
                 if (deckPath.Length > 0 && plan.NewDeckText != null)
                 {
                     _project!.WriteDeck(deckFile!, plan.NewDeckText);
+                    var deckNote = SyncLegacyBotsAfterSave(StripDeckName(deckFile!), (TxtEngineName.Text ?? "").Trim());
+                    if (deckNote.Length > 0) _pendingLegacyBotsSyncNote = deckNote;
                     if (string.Equals(ListDecks.SelectedItem as string, deckFile, StringComparison.OrdinalIgnoreCase))
                         TxtDeck.Text = plan.NewDeckText.Replace("\r\n", "\n").Replace("\n", "\r\n");
                 }
@@ -1136,7 +1145,7 @@ namespace WindBotAIEditor
 
                 Status("프리릴리즈 변환 완료: 규칙 " + plan.RuleChangeCount + "곳" +
                        (plan.DeckChangeCount > 0 ? " · 덱 " + plan.DeckChangeCount + "장" : "") +
-                       "  (WindBot 재시작 필요)");
+                       "  (WindBot 재시작 필요)" + AppendNote(TakeLegacyBotsSyncNote()));
                 MessageBox.Show("변환했습니다 — 규칙 " + plan.RuleChangeCount + "곳" +
                                 (plan.DeckChangeCount > 0 ? " · 덱 " + plan.DeckChangeCount + "장" : "") +
                                 Environment.NewLine +
@@ -2279,10 +2288,10 @@ namespace WindBotAIEditor
             return -1;
         }
 
-        /// <summary>B-9: 최상위 탭 순서 (고정 — 6개, R16: 5번 탭 = 런타임 · 검증 · 배포)</summary>
+        /// <summary>B-9/R21: 최상위 탭 순서 (고정 — 5개, '봇 목록 (로비 AI)' 탭 제거 · 마지막 탭 = 런타임 · 검증 · 배포)</summary>
         public static readonly string[] MainTabHeaders =
         {
-            "덱", "⚙ AI 설정", "봇 목록 (로비 AI)", "봇 대사", "카드 DB / Lua", "런타임 · 검증 · 배포"
+            "덱", "⚙ AI 설정", "봇 대사", "카드 DB / Lua", "런타임 · 검증 · 배포"
         };
 
         /// <summary>R16: RuleTabs 7서브탭 인덱스 상수 (0. 기본 · 전역 + ①~⑥).</summary>
@@ -2337,7 +2346,7 @@ namespace WindBotAIEditor
         public string TrackButtonMetrics { get; private set; } = "";
 
         /// <summary>
-        /// B-9/R16 자기검사: 최상위 6탭 + ⚙ AI 설정 하위 규칙 서브탭 7개(0 + ①~⑥) · 이동한 컨트롤(FindName) · 창 최소 크기 ·
+        /// B-9/R16/R21 자기검사: 최상위 5탭(봇 목록 탭 제거) + ⚙ AI 설정 하위 규칙 서브탭 7개(0 + ①~⑥) · 이동한 컨트롤(FindName) · 창 최소 크기 ·
         /// 설정 카드 기본 접힘/펼침 높이 · 공통 DataGrid 스타일 · 1100x700/1560x1000 에서 ⑤ 루트 목록/단계 높이 ·
         /// 트랙 버튼 대비를 확인한다. 창은 표시하지 않고, 끝나면 원래 탭/크기로 되돌린다.
         /// </summary>
@@ -2347,7 +2356,7 @@ namespace WindBotAIEditor
             var oldTab = Tabs.SelectedIndex;
             var oldRuleTab = RuleTabs == null ? -1 : RuleTabs.SelectedIndex;
 
-            // 1) 최상위 탭: 개수(6) + 순서(고정) — ①~⑥ 은 여기에 없다
+            // 1) 최상위 탭: 개수(5) + 순서(고정) — ①~⑥ 은 여기에 없고, R21 에서 '봇 목록 (로비 AI)' 탭은 완전히 제거됐다
             var deckIdx = MainTabIndex("덱");
             var setIdx = MainTabIndex("⚙ AI 설정");
             if (MainTabCount != MainTabHeaders.Length)
@@ -2362,6 +2371,16 @@ namespace WindBotAIEditor
             if (setIdx < 0) problems.Add("'⚙ AI 설정' 탭이 없음");
             if (deckIdx >= 0 && setIdx >= 0 && setIdx != deckIdx + 1)
                 problems.Add("'⚙ AI 설정' 탭이 '덱' 바로 다음이 아님 (" + deckIdx + " → " + setIdx + ")");
+            if (MainTabIndex("봇 목록 (로비 AI)") >= 0)
+                problems.Add("제거된 '봇 목록 (로비 AI)' 탭이 아직 존재함");
+            foreach (var legacyName in new[] { "GridBots", "TxtBotFilter", "TxtBotFilterHint", "LblBotCount" })
+            {
+                if (FindName(legacyName) != null)
+                    problems.Add("제거된 봇 목록 컨트롤이 아직 존재함: " + legacyName);
+            }
+            var backupBotsBtn = FindName("BtnBackupBots");
+            if (backupBotsBtn != null)
+                problems.Add("제거된 bots.json 백업 버튼(BtnBackupBots)이 아직 존재함");
 
             // 2) B-9/R16: 0. 기본 · 전역 + ①~⑥ 은 ⚙ AI 설정 안의 서브탭(RuleTabs) 7개여야 한다
             RuleSubTabsOk = true;
@@ -4031,47 +4050,11 @@ namespace WindBotAIEditor
                 PnlDeckEmpty.Visibility = string.IsNullOrWhiteSpace(TxtDeck?.Text) ? Visibility.Visible : Visibility.Collapsed;
             if (TxtDeckCardFilterHint != null)
                 TxtDeckCardFilterHint.Visibility = string.IsNullOrEmpty(TxtDeckCardFilter?.Text) ? Visibility.Visible : Visibility.Collapsed;
-            if (TxtBotFilterHint != null)
-                TxtBotFilterHint.Visibility = string.IsNullOrEmpty(TxtBotFilter?.Text) ? Visibility.Visible : Visibility.Collapsed;
             if (TxtSettingsSearchHint != null)
                 TxtSettingsSearchHint.Visibility = string.IsNullOrEmpty(TxtSettingsSearch?.Text) ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        // ---- 봇 목록 검색 (2026-11-07) ----
-
-        private void OnBotFilterChanged(object sender, TextChangedEventArgs e)
-        {
-            UpdateEmptyHints();
-            ApplyBotFilter();
-        }
-
-        private void ApplyBotFilter()
-        {
-            if (GridBots == null || _bots == null) return;
-            var kw = (TxtBotFilter?.Text ?? "").Trim();
-            var view = System.Windows.Data.CollectionViewSource.GetDefaultView(_bots);
-            if (kw.Length == 0)
-            {
-                view.Filter = null;
-            }
-            else
-            {
-                view.Filter = o =>
-                {
-                    if (o is not BotEntry b) return false;
-                    return (b.Name ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
-                        || (b.Deck ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
-                        || b.Difficulty.ToString().Contains(kw);
-                };
-            }
-            view.Refresh();
-            if (LblBotCount != null)
-            {
-                var shown = 0;
-                foreach (var _ in view) shown++;
-                LblBotCount.Text = kw.Length == 0 ? (_bots.Count + "개") : (shown + " / " + _bots.Count + "개");
-            }
-        }
+        // ---- 덱 저장/생성/가져오기 ----
 
         private void OnSaveDeck(object sender, RoutedEventArgs e)
         {
@@ -4084,9 +4067,10 @@ namespace WindBotAIEditor
             {
                 var name = file.EndsWith(".ydk", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file;
                 _project.WriteDeck(name, TxtDeck.Text);
+                var note = SyncLegacyBotsAfterSave(StripDeckName(file), (TxtEngineName.Text ?? "").Trim());
                 var (m, x, s) = WindBotProject.CountDeck(TxtDeck.Text);
                 TxtDeckInfo.Text = $"{file} — 메인 {m} / 엑스트라 {x} / 사이드 {s}  (저장 {DateTime.Now:HH:mm:ss})";
-                Status("덱 저장: " + file + "  (WindBot 재시작 필요)");
+                Status("덱 저장: " + file + "  (WindBot 재시작 필요)" + AppendNote(note));
             }
             catch (Exception ex) { MessageBox.Show("덱 저장 실패: " + ex.Message, "오류"); }
         }
@@ -4104,7 +4088,8 @@ namespace WindBotAIEditor
             ListDecks.SelectedItem = Path.GetFileName(path);
             TxtEngineName.Text = StripDeckName(Path.GetFileName(path));
             TxtNewDeck.Text = "";
-            Status("새 덱 생성: " + Path.GetFileName(path));
+            var note = SyncLegacyBotsAfterSave(StripDeckName(Path.GetFileName(path)), (TxtEngineName.Text ?? "").Trim());
+            Status("새 덱 생성: " + Path.GetFileName(path) + AppendNote(note));
         }
 
         private void OnImportDeck(object sender, RoutedEventArgs e)
@@ -4129,7 +4114,8 @@ namespace WindBotAIEditor
                 LoadDecks();
                 ListDecks.SelectedItem = Path.GetFileName(dest);
                 TxtEngineName.Text = StripDeckName(Path.GetFileName(dest));
-                Status("덱 가져옴: " + Path.GetFileName(dest));
+                var note = SyncLegacyBotsAfterSave(StripDeckName(Path.GetFileName(dest)), (TxtEngineName.Text ?? "").Trim());
+                Status("덱 가져옴: " + Path.GetFileName(dest) + AppendNote(note));
             }
             catch (Exception ex) { MessageBox.Show("가져오기 실패: " + ex.Message, "오류"); }
         }
@@ -4163,9 +4149,10 @@ namespace WindBotAIEditor
 
             var name = file.EndsWith(".ydk", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file;
             _project.WriteDeck(name, TxtDeck.Text);
+            var note = SyncLegacyBotsAfterSave(StripDeckName(file), (TxtEngineName.Text ?? "").Trim());
             var (m, x, s) = WindBotProject.CountDeck(TxtDeck.Text);
             TxtDeckInfo.Text = $"{file} — 메인 {m} / 엑스트라 {x} / 사이드 {s}  (추가됨)";
-            Status($"덱에 카드 추가: {cardId} ({CardDatabase.Instance.NameOf(cardId)})");
+            Status($"덱에 카드 추가: {cardId} ({CardDatabase.Instance.NameOf(cardId)})" + AppendNote(note));
         }
 
         private void OnConvertNamesToIds(object sender, RoutedEventArgs e)
@@ -4263,89 +4250,31 @@ namespace WindBotAIEditor
             Status($"덱에서 1장 제거: {item.Name} ({item.Id})");
         }
 
-        // ================= 봇 =================
+        // ================= 레거시 bots.json 자동 갱신 (R21) =================
 
-        private void LoadBots()
+        /// <summary>
+        /// R21: 레거시 EDOPro 폴더에서 규칙·덱·사이딩을 저장할 때 bots.json 을 자동 갱신한다.
+        /// 포터블(iceygo)에서는 서비스가 no-op 하므로 안전하다. 변경 없으면 빈 문자열.
+        /// </summary>
+        private string SyncLegacyBotsAfterSave(string? deckName, string? engineName)
         {
-            if (_project == null) return;
-            _bots.Clear();
-            if (_project.IsPortable && !File.Exists(_project.BotsJson))
-            {
-                // R16: 포터블 iceygo 런타임에는 bots.json 이 없다 (레거시 EDOPro 전용)
-                ApplyBotFilter();
-                return;
-            }
             try
             {
-                foreach (var b in _project.LoadBots()) _bots.Add(b);
+                var res = LegacyBotsJsonSync.Sync(_project, deckName, engineName);
+                return res.Changed ? res.Message : "";
             }
-            catch (Exception ex) { Status("bots.json 로드 실패: " + ex.Message); }
-            ApplyBotFilter();
+            catch { return ""; }
         }
 
-        private void OnAddBot(object sender, RoutedEventArgs e)
-        {
-            var deck = ListDecks.SelectedItem is string f ? StripDeckName(f) : "MyDeck";
-            _bots.Add(new BotEntry { Name = "새 AI", Deck = deck, Difficulty = 1, MasterRules = new() { 5 } });
-            GridBots.SelectedIndex = _bots.Count - 1;
-        }
+        private static string AppendNote(string note) => string.IsNullOrEmpty(note) ? "" : " · " + note;
 
-        private void OnAddBotFromDeck(object sender, RoutedEventArgs e)
-        {
-            if (ListDecks.SelectedItem is not string f) { MessageBox.Show("덱을 먼저 선택하세요."); return; }
-            var deck = StripDeckName(f);
-            if (_bots.Any(b => string.Equals(b.Deck, deck, StringComparison.OrdinalIgnoreCase)))
-            {
-                MessageBox.Show("이미 등록된 덱입니다: " + deck);
-                return;
-            }
-            _bots.Add(new BotEntry { Name = deck, Deck = deck, Difficulty = 1, MasterRules = new() { 5 } });
-            GridBots.SelectedIndex = _bots.Count - 1;
-            Status("봇 항목 추가: " + deck + " (저장 필요)");
-        }
+        private string _pendingLegacyBotsSyncNote = "";
 
-        private void OnRemoveBot(object sender, RoutedEventArgs e)
+        private string TakeLegacyBotsSyncNote()
         {
-            if (GridBots.SelectedItem is BotEntry b) _bots.Remove(b);
-        }
-
-        private void OnDuplicateBot(object sender, RoutedEventArgs e)
-        {
-            if (GridBots.SelectedItem is BotEntry b)
-            {
-                var copy = b.Clone();
-                copy.Name = b.Name + " (사본)";
-                _bots.Add(copy);
-                GridBots.SelectedIndex = _bots.Count - 1;
-            }
-        }
-
-        private void OnSaveBots(object sender, RoutedEventArgs e)
-        {
-            if (_project == null) return;
-            GridBots.CommitEdit(DataGridEditingUnit.Row, true);
-            try
-            {
-                BackupBots();
-                _project.SaveBots(_bots);
-                Status("bots.json 저장 완료");
-                MessageBox.Show("저장했습니다." + Environment.NewLine + "EDOPro 로비에서 다시 열면 반영됩니다.", "저장");
-            }
-            catch (Exception ex) { MessageBox.Show("저장 실패: " + ex.Message, "오류"); }
-        }
-
-        private void BackupBots()
-        {
-            if (_project == null || !File.Exists(_project.BotsJson)) return;
-            var dir = Path.Combine(_project.Root, "_backup");
-            Directory.CreateDirectory(dir);
-            File.Copy(_project.BotsJson, Path.Combine(dir, "bots_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".json"), true);
-        }
-
-        private void OnBackupBots(object sender, RoutedEventArgs e)
-        {
-            BackupBots();
-            Status("bots.json 백업 완료");
+            var n = _pendingLegacyBotsSyncNote ?? "";
+            _pendingLegacyBotsSyncNote = "";
+            return n;
         }
 
         // ================= 런타임 · 검증 · 배포 (R16 개편) =================

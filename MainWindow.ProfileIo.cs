@@ -25,7 +25,12 @@ namespace WindBotAIEditor
             if (r == MessageBoxResult.Cancel) return false;
             if (r == MessageBoxResult.No) return true;
             try { CommitGrids(); } catch { }
-            if (SaveProfileObject(CurrentProfile(), out var err)) return true;
+            if (SaveProfileObject(CurrentProfile(), out var err))
+            {
+                var note = TakeLegacyBotsSyncNote();
+                if (note.Length > 0) Status(note);
+                return true;
+            }
             if (!HeadlessMode) MessageBox.Show("저장 실패: " + err, "규칙 저장", MessageBoxButton.OK, MessageBoxImage.Error);
             return false;
         }
@@ -41,6 +46,8 @@ namespace WindBotAIEditor
                 WriteProfileAtomicWithBackup(path, JsonSerializer.Serialize(p, WindBotProject.JsonOpts));
                 RecordSavedUndoState(p);
                 ClearDirty();
+                // R21: 레거시 EDOPro 폴더 + 레거시 봇 덱일 때만 bots.json 자동 갱신(포터블은 서비스가 no-op)
+                _pendingLegacyBotsSyncNote = SyncLegacyBotsAfterSave(p.Engine, p.Engine);
                 return true;
             }
             catch (Exception ex)

@@ -269,7 +269,6 @@ namespace WindBotAIEditor
                 try { ThemeCatalog.Instance.Load(App.EdoproRoot); } catch { }
                 if (!HeadlessMode) { try { PreReleaseCatalog.Instance.StartScan(App.EdoproRoot); } catch { } }
             }
-            LoadBots();
             LoadDecks();
             RefreshDialogFiles();
             UpdatePreReleaseWarning();
@@ -446,7 +445,6 @@ namespace WindBotAIEditor
                 {
                     Status(w.RestoreMessage);
                     OpenCardDatabase(_project.IsPortable ? FindEdoproRoot() : App.EdoproRoot);
-                    LoadBots();
                     LoadDecks();
                     RefreshDialogFiles();
                     SyncSideboardContext();

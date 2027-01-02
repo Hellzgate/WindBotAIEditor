@@ -68,6 +68,9 @@ namespace WindBotAIEditor.Controls
 
         /// <summary>R20: 사용자 편집으로 사이드 문서가 바뀌었을 때 (MainWindow dirty 추적용).</summary>
         public event EventHandler? ProfileChanged;
+
+        /// <summary>R21: [저장] 버튼으로 사이드 규칙 저장이 성공했을 때 (레거시 bots.json 자동 갱신 트리거).</summary>
+        public event EventHandler? Saved;
         private void NotifyChanged()
         {
             try { ProfileChanged?.Invoke(this, EventArgs.Empty); } catch { }
@@ -338,6 +341,7 @@ namespace WindBotAIEditor.Controls
             if (res.Ok)
             {
                 Status("사이딩 저장: " + res.Path + (res.BackupDir.Length > 0 ? "  (백업 " + Path.GetFileName(res.BackupDir) + ")" : ""));
+                try { Saved?.Invoke(this, EventArgs.Empty); } catch { }
                 if (!HeadlessMode)
                     MessageBox.Show("사이딩 규칙을 저장했습니다." + Environment.NewLine + res.Path, "⑥ BO3 사이딩");
             }

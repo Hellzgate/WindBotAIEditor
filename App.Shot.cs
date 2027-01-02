@@ -98,11 +98,10 @@ public partial class App
                 screens.Add(("01-deck", "덱", null));
                 for (var i = 0; i < WindBotAIEditor.MainWindow.RuleTabHeaders.Length; i++)
                     screens.Add(($"0{i + 2}-rules-{i}", "⚙ AI 설정", i));
-                // R16 보정: 규칙 서브탭이 7개(02~08-rules-0..6)가 되어 08- 접두사 중복 → 09~12 로 이어 번호를 매긴다.
-                screens.Add(("09-bots", "봇 목록 (로비 AI)", null));
-                screens.Add(("10-dialogs", "봇 대사", null));
-                screens.Add(("11-cards", "카드 DB / Lua", null));
-                screens.Add(("12-runtime", "런타임 · 검증 · 배포", null));
+                // R21: '봇 목록 (로비 AI)' 탭 제거 → 09~11 로 이어 번호를 매긴다(5탭 구조).
+                screens.Add(("09-dialogs", "봇 대사", null));
+                screens.Add(("10-cards", "카드 DB / Lua", null));
+                screens.Add(("11-runtime", "런타임 · 검증 · 배포", null));
             }
 
             var saved = 0;

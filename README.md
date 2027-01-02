@@ -40,8 +40,12 @@ WindBotAIEditor-win-x64.zip  →  압축 해제
   있으면 자동으로 포터블 모드가 됩니다.
   - ① 런타임 상태: WindBot.exe 경로·MD5 · CDB 출처 · **[런타임 자가 점검]** (.NET 4.8 · csc.exe · manifest MD5 ·
     Sides 무결성) · **[직전 백업 복원]**
-  - ② 프로젝트 검증: [검증 실행] · [CDB 다시 열기] · [bots.json 백업(레거시)]
-  - ③ 실행 & 배포: [WindBot 실행] · [EDOPro 실행] · **[봇 패키지 ZIP 내보내기]** (레거시 ZIP / 포터블 iceygo ZIP)
+  - ② 프로젝트 검증: [검증 실행] · [CDB 다시 열기] (레거시 `bots.json` 은 저장 시 자동 갱신 · 고정 `bots.json.bak` 백업)
+  - ③ 실행 & 배포: [WindBot 실행] · [EDOPro 실행] · **[봇 패키지 ZIP 내보내기]** — 현재 열린 AI 프로필(엔진, 비어 있으면 선택된 덱명 폴백) 기준 (레거시 ZIP / 포터블 iceygo ZIP)
+- **R21: `봇 목록 (로비 AI)` 탭 제거 → 최상위 5탭**: 덱 / ⚙ AI 설정 / 봇 대사 / 카드 DB / Lua / 런타임 · 검증 · 배포.
+  레거시 EDOPro 폴더(`_project.IsPortable == false`)에서 기존 `bots.json` 과 `AI_<덱>.ydk` 가 있을 때만 규칙·덱·사이딩 저장 시
+  `bots.json` 을 자동 갱신합니다. 포터블 iceygo 는 완전 no-op, 이미 있는 `Deck`/`Name` 항목은 커스텀 필드까지 보존한 멱등 no-op,
+  신규 항목만 `difficulty: 3` · `masterRules: [5]` 로 뒤에 추가하며 실제 변경 시에만 `bots.json.bak` 1개 롤링 백업 + 원자적 저장을 합니다.
 - **CDB가 없어도 됩니다**: EDOPro 폴더가 없으면 "CDB 미연결" 로 표시되고 규칙 편집·iceygo 컴파일·Sides 저장·
   수동 내성 목록은 정상 동작합니다. 카드 이름 검색·자동 내성 스캔만 비활성화됩니다.
   CDB 카운트는 실제 연결 수 기준(최대 64개)이며, 후보가 더 많으면 5번 탭에 `N개 로드 (후보 M개 중 상위 N개)` 로 표시합니다.
@@ -562,10 +566,11 @@ EDOPro 가 직접 띄운 봇(인자 없음)에서도 엔진별 대사가 적용�
    - ⑤ 는 왼쪽 **루트 목록** · 오른쪽 **단계 카드** · 아래 **진입/순위 조건** 으로 나뉜다
      (창 1100x700 에서도 목록·단계가 보이도록 최소 높이 확보)
    - ⑥ BO3 사이딩은 `Sides\<덱이름>.json` 편집·검증·원자적 저장 (위 0-1절)
-② 봇 목록 탭 → 항목 추가(또는 "선택 덱으로 자동 추가") → 저장 (레거시 EDOPro 전용)
-③ 봇 대사 탭 → 대사 편집/저장 (EDOPro 가 실행하는 봇은 default.json 사용)
+② 봇 대사 탭 → 대사 편집/저장 (EDOPro 가 실행하는 봇은 default.json 사용)
+③ 카드 DB / Lua 탭 → 카드 검색·상세·스크립트 보기
 ④ 런타임 · 검증 · 배포 탭 → 런타임 모드/자가 점검 → [WindBot 실행] 또는 [EDOPro 실행] → 로비에서 AI 선택
-   (배포용 ZIP 내보내기도 이 5번 탭으로 이동 — 레거시 ZIP / 포터블 iceygo ZIP)
+   - 레거시 bots.json: 봇 목록 탭 없이도 `AI_<덱>.ydk` 가 있으면 규칙/덱/사이딩 저장 시 자동 갱신(신규만 추가 · 기존 보존 · 멱등)
+   - 배포용 ZIP 내보내기도 이 5번 탭(현재 열린 AI 프로필 기준 — 레거시 ZIP / 포터블 iceygo ZIP)
 ```
 
 > **덱 변경이 게임에 반영되지 않을 때**
@@ -603,7 +608,7 @@ WindBotAIEditor.exe --export <봇이름> <out.zip> --target iceygo              
 
 ## 7. 안전장치
 
-- `bots.json` 저장 시 `_backup/bots_<타임스탬프>.json`
+- 레거시 `bots.json` 자동 갱신 시 실제 변경이 있을 때만 고정 이름 `bots.json.bak` 1개 롤링 백업(타임스탬프 무한 증식 없음) + tmp→교체 원자적 저장
 - DLL 덮어쓰기 전 `.bak_<타임스탬프>`
 - 생성 소스/규칙은 `Executors/_src/`
 

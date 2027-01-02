@@ -12,7 +12,8 @@ namespace WindBotAIEditor
     public partial class MainWindow
     {
         /// <summary>
-        /// R16: 봇 패키지 ZIP 내보내기 — [런타임 · 검증 · 배포] 탭으로 이관.
+        /// R16/R21: 봇 패키지 ZIP 내보내기 — [런타임 · 검증 · 배포] 탭.
+        /// R21: '봇 목록 (로비 AI)' 탭 제거 → 현재 열린 AI 프로필(엔진) 기준, 비어 있으면 선택된 덱명 폴백.
         /// 포터블 iceygo(runtime\windbot-iceygo\...) / 기존 EDOPro 설치 ZIP(WindBot\Executors + install.ps1) 선택.
         /// </summary>
         private void OnExportBot(object sender, RoutedEventArgs e)
@@ -20,22 +21,15 @@ namespace WindBotAIEditor
             if (_project == null) { MessageBox.Show("런타임/EDOPro 폴더를 먼저 여세요.", "봇 패키지 ZIP"); return; }
             CommitGrids();
 
-            BotEntry? bot = GridBots.SelectedItem as BotEntry;
-            if (bot == null || string.IsNullOrWhiteSpace(bot.Name))
+            var engineName = (TxtEngineName.Text ?? "").Trim();
+            if (engineName.Length == 0 && ListDecks.SelectedItem is string selectedDeck)
+                engineName = StripDeckName(selectedDeck);
+            if (engineName.Length == 0)
             {
-                var engine0 = (TxtEngineName.Text ?? "").Trim();
-                if (engine0.Length == 0)
-                {
-                    MessageBox.Show("봇 목록에서 내보낼 항목을 선택하거나 엔진 이름을 입력하세요.", "봇 패키지 ZIP");
-                    return;
-                }
-                bot = new BotEntry { Name = engine0, Deck = engine0, Difficulty = 3, MasterRules = new List<int> { 5 } };
-            }
-            if (string.IsNullOrWhiteSpace(bot.Deck))
-            {
-                MessageBox.Show("이 봇에는 덱(엔진) 이름이 없습니다.", "봇 패키지 ZIP");
+                MessageBox.Show("현재 열린 AI 프로필(엔진) 이름을 입력하거나 덱을 선택하세요.", "봇 패키지 ZIP");
                 return;
             }
+            var bot = new BotEntry { Name = engineName, Deck = engineName, Difficulty = 3, MasterRules = new List<int> { 5 } };
 
             // R16: 내보내기 형식 선택 — 포터블 프로젝트면 포터블 패키지만 허용
             BotPackageExporter.BotExportMode mode;

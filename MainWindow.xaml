@@ -1932,57 +1932,6 @@
                 </Grid>
             </TabItem>
 
-            <!-- ================= 봇 목록 ================= -->
-            <TabItem Header="봇 목록 (로비 AI)">
-                <Grid Margin="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="200"/>
-                    </Grid.ColumnDefinitions>
-                    <DockPanel Grid.Column="0">
-                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
-                            <Border DockPanel.Dock="Left" Padding="6,2" Margin="0,0,8,0" CornerRadius="3"
-                                    Background="{DynamicResource SubtleBg}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1">
-                                <TextBlock Text="레거시 EDOPro bots.json 전용" FontSize="11" Foreground="{DynamicResource SubtleFg}"
-                                           ToolTip="포터블 iceygo 런타임은 bots.json 을 쓰지 않습니다 (문구는 레거시 EDOPro 로비 AI 전용)"/>
-                            </Border>
-                            <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource SubtleFg}" TextTrimming="CharacterEllipsis"
-                                       Text="bots.json — EDOPro 로비의 'AI 리스트'에 표시되는 항목입니다."/>
-                        </DockPanel>
-                        <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <Grid Grid.Column="0">
-                                <TextBox x:Name="TxtBotFilter" TextChanged="OnBotFilterChanged" ToolTip="이름·덱·난이도로 검색 (부분 일치)"/>
-                                <TextBlock x:Name="TxtBotFilterHint" Text="이름 · 덱 검색" IsHitTestVisible="False"
-                                           Foreground="{DynamicResource HintFg}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                            </Grid>
-                            <TextBlock Grid.Column="1" x:Name="LblBotCount" VerticalAlignment="Center" Margin="10,0,0,0"
-                                       Foreground="{DynamicResource SubtleFg}" FontSize="12"/>
-                        </Grid>
-                        <DataGrid x:Name="GridBots" SelectionMode="Single">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="이름 (로비 표시)" Binding="{Binding Name}" Width="2*"/>
-                                <DataGridTextColumn Header="덱" Binding="{Binding Deck}" Width="2*"/>
-                                <DataGridTextColumn Header="AI 레벨 (0~3)" Binding="{Binding Difficulty}" Width="110"/>
-                                <DataGridTextColumn Header="마스터 룰 (예: 4, 5)" Binding="{Binding MasterRulesText}" Width="150"/>
-                            </DataGrid.Columns>
-                        </DataGrid>
-                    </DockPanel>
-                    <StackPanel Grid.Column="1" Margin="10,24,0,0">
-                        <Button Content="항목 추가" Margin="0,0,0,6" Click="OnAddBot"/>
-                        <Button Content="선택 삭제" Margin="0,0,0,6" Click="OnRemoveBot"/>
-                        <Button Content="선택 복제" Margin="0,0,0,6" Click="OnDuplicateBot"/>
-                        <Button Content="선택 덱으로 자동 추가" Margin="0,0,0,16" Click="OnAddBotFromDeck"/>
-                        <Button Content="저장" Click="OnSaveBots" FontWeight="Bold" Background="{DynamicResource AccentBg}" Foreground="{DynamicResource AccentFg}"/>
-                        <TextBlock Margin="0,12,0,0" FontSize="11" Foreground="{DynamicResource HintFg}" TextWrapping="Wrap"
-                                   Text="배포용 ZIP 내보내기는 [런타임 · 검증 · 배포] 탭으로 이동했습니다"/>
-                    </StackPanel>
-                </Grid>
-            </TabItem>
-
             <!-- ================= 봇 대사 ================= -->
             <TabItem Header="봇 대사">
                 <Grid Margin="8">
@@ -2083,8 +2032,6 @@
                             <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
                                 <TextBlock Text="② 프로젝트 검증" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                 <Button Content="검증 실행" Click="OnValidate" FontWeight="Bold"/>
-                                <Button Content="bots.json 백업" Margin="8,0,0,0" Click="OnBackupBots"
-                                        ToolTip="레거시 EDOPro 모드 전용 (bots.json)"/>
                                 <Button Content="CDB 다시 열기" Margin="8,0,0,0" Click="OnReloadCdb"/>
                             </WrapPanel>
                             <ListBox x:Name="ListIssues" Height="120" MinHeight="70" FontFamily="Consolas" FontSize="12"/>
@@ -2101,7 +2048,7 @@
                                         ToolTip="현재 런타임 모드에 맞게 WindBot 을 실행합니다 — 포터블: runtime\windbot-iceygo\WindBot.exe (Deck/Dialog/SideRules) / 레거시: 기존 WindBot.exe"/>
                                 <Button Content="EDOPro 실행" Margin="8,0,0,0" Click="OnRunEDOPro"/>
                                 <Button x:Name="BtnExportBot" Content="봇 패키지 ZIP 내보내기" Margin="16,0,0,0" Click="OnExportBot"
-                                        ToolTip="봇 목록에서 선택한 항목을 ZIP 으로 내보냅니다 — 포터블 iceygo 패키지 / 기존 EDOPro 설치 ZIP 중 선택"/>
+                                        ToolTip="현재 열린 AI 프로필(엔진)을 ZIP 으로 내보냅니다 — 포터블 iceygo 패키지 / 기존 EDOPro 설치 ZIP 중 선택"/>
                             </WrapPanel>
                             <TextBlock x:Name="TxtRunHint" Margin="0,6,0,0" VerticalAlignment="Center" Foreground="{DynamicResource SubtleFg}" TextWrapping="Wrap"/>
                         </StackPanel>
