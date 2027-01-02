@@ -1200,6 +1200,25 @@ namespace WindBotAIEditor.Models
         /// </summary>
         public List<int> NoopBlockCards { get; set; } = new List<int>();
 
+        /// <summary>
+        /// R19 (2027-01-02): 스마트 수비→공격 전환(SmartMonsterRepos) 코드젠 opt-in. 기본 <b>false</b>.
+        /// true 일 때만 SmartMonsterRepos() 헬퍼와 <c>AddExecutor(ExecutorType.Repos, SmartMonsterRepos)</c> 를 방출한다.
+        /// false 인 기존 프로필(SG·DTW·LDR 등)은 생성 코드가 1줄도 바뀌지 않는다.
+        /// </summary>
+        public bool SmartRepos { get; set; } = false;
+
+        /// <summary>R19: 비킬각 전환(빈 필드 직공 / 전투 우위) 시 요구되는 최소 공격력 하한. 기본 1500.</summary>
+        public int ReposMinAttack { get; set; } = 1500;
+
+        /// <summary>R19: 절대 수비 유지(Hard Keep Defense) 카드 ID 목록 — 킬각이어도 공격 전환 금지 (예: 촐킨 1686814).</summary>
+        public List<int> ReposKeepDefenseCards { get; set; } = new List<int>();
+
+        /// <summary>R19: 킬각 전용 전환(Lethal-Only) 카드 ID 목록 — 확정 킬각에서만 공격 전환 (예: 잭팟 9484285 · 이리스필 64626565).</summary>
+        public List<int> ReposLethalOnlyCards { get; set; } = new List<int>();
+
+        /// <summary>R19: true 이면 앞면 공격 표시 ATK == 0 몬스터만 수비로 전환 허용. 기본 false(비0 타점 수동 수비 전환 금지).</summary>
+        public bool ReposAllowAtkToDef { get; set; } = false;
+
     }
 
     /// <summary>특정 카드의 특정 행동을 금지하는 규칙.</summary>
@@ -1866,6 +1885,7 @@ namespace WindBotAIEditor.Models
             NormalizeSkipResistant(p);
             NormalizeDestructibleImmune(p);
             NormalizeNoopBlockCards(p);
+            NormalizeSmartRepos(p);
             NormalizeRoutes(p);
         }
 
@@ -1895,6 +1915,21 @@ namespace WindBotAIEditor.Models
             foreach (var id in (p.NoopBlockCards ?? new List<int>()))
                 if (id > 0 && !cleaned.Contains(id)) cleaned.Add(id);
             p.NoopBlockCards = cleaned;
+        }
+
+        /// <summary>R19: SmartMonsterRepos 설정 정규화 — null/0/중복 제거(순서 유지), reposMinAttack 기본 1500. 스키마 버전은 올리지 않는다(하위 호환).</summary>
+        public static void NormalizeSmartRepos(AiProfile? p)
+        {
+            if (p == null) return;
+            var keep = new List<int>();
+            foreach (var id in (p.ReposKeepDefenseCards ?? new List<int>()))
+                if (id > 0 && !keep.Contains(id)) keep.Add(id);
+            p.ReposKeepDefenseCards = keep;
+            var lethal = new List<int>();
+            foreach (var id in (p.ReposLethalOnlyCards ?? new List<int>()))
+                if (id > 0 && !lethal.Contains(id)) lethal.Add(id);
+            p.ReposLethalOnlyCards = lethal;
+            if (p.ReposMinAttack <= 0) p.ReposMinAttack = 1500;
         }
 
         public static void NormalizeSkipResistant(AiProfile? p)

@@ -222,6 +222,8 @@ namespace WindBotAIEditor.Services
             bool needEffectUsed = UsesEffectUsed(p, choices, firstSets, secondSets);
             // R15c (2027-01-01): 런타임 헛발동 자동 학습 안전벨트 — opt-in (NoopBlockCards 가 비면 훅 비활성, 헬퍼는 항상 방출)
             bool needNoopBelt = p.NoopBlockCards != null && p.NoopBlockCards.Count > 0;
+            // R19 (2027-01-02): 스마트 수비→공격 전환 — opt-in (SmartRepos == false 면 0줄, 기존 프로필 무회귀)
+            bool needSmartRepos = p.SmartRepos;
             bool protectExtra = p.FreePlayProtectExtra;   // B-16: 릴리스/제물에서 엑스트라 덱 몬스터 제외
             // B-18: 자유 플레이 Summon 실행기가 실제로 배출될 때만 "제물 여력" 가드/헬퍼를 넣는다.
             //   ① 행동으로 명시한 Summon 은 건드리지 않는다(자유 플레이 전용).
@@ -328,6 +330,9 @@ namespace WindBotAIEditor.Services
                     sb.AppendLine("        " + ln.TrimEnd());
                 sb.AppendLine();
             }
+            // R19 (2027-01-02): (A) SmartMonsterRepos — smartRepos == true 일 때만 방출
+            if (needSmartRepos)
+                EmitSmartReposHelpers(sb, p);
             sb.AppendLine("        public " + cls + "(GameAI ai, Duel duel) : base(ai, duel)");
             sb.AppendLine("        {");
             if (!string.IsNullOrWhiteSpace(p.DialogFile))
@@ -414,7 +419,7 @@ namespace WindBotAIEditor.Services
                 EmitFreePlay(sb, actions, triggers, stopOthers, debugLog, effectBlocks.Count > 0,
                     forbidSummon.Count > 0, forbidNoUse.Count > 0,
                     p.FreePlaySetSpell, p.FreePlaySetSpellKind, p.FreePlaySetSpellExclude, needTributeGuard,
-                    forbidThemeSummon.Count > 0, tributeGuardExcept);
+                    forbidThemeSummon.Count > 0, tributeGuardExcept, needSmartRepos);
 
             // ---- 소환 금지 (턴 조건 반영) ----
             foreach (var f in forbidSummon)
@@ -1003,7 +1008,7 @@ namespace WindBotAIEditor.Services
             }
             // ---- 상태 필드 / OnChaining / OnNewTurn ----
             bool emitsSecondRoute = hasSecondRoute || secondUsesFirst;
-            if (opps.Count > 0 || hasAnyRoute || avoidColumnCard > 0 || needEffectUsed || needActivatedThisTurn || needOptTracking || needNoopBelt)
+            if (opps.Count > 0 || hasAnyRoute || avoidColumnCard > 0 || needEffectUsed || needActivatedThisTurn || needOptTracking || needNoopBelt || needSmartRepos)
             {
                 sb.AppendLine();
                 foreach (var o in opps)
@@ -1182,10 +1187,11 @@ namespace WindBotAIEditor.Services
                     sb.AppendLine();
                 }
 
-                if (opps.Count > 0 || hasAnyRoute || needEffectUsed || needActivatedThisTurn || needOptTracking || needNoopBelt)
+                if (opps.Count > 0 || hasAnyRoute || needEffectUsed || needActivatedThisTurn || needOptTracking || needNoopBelt || needSmartRepos)
                 {
                     sb.AppendLine("        public override void OnNewTurn()");
                     sb.AppendLine("        {");
+                    if (needSmartRepos) sb.AppendLine("            SrEnsureTurnSnapshot();   // R19: 새 턴 스냅샷 — 이전 턴부터 존재한 몬스터만 수집 (본문 최상단)");
                     foreach (var o in opps)
                         sb.AppendLine("            _oppUsed_" + o.Card + " = false;");
                     if (hasFirstRoute)
@@ -1419,6 +1425,7 @@ namespace WindBotAIEditor.Services
                 if (p.CompatBase) continue;   // B-70: 원본 rawMembers 가 ...New 로 제공
                 if (rulesForCb.Count == 0 && !needFilter && !(cb == "SelectCard" && hasCustomSelect)) continue;
 
+                if (isSelectCard) EmitEnsureMinCountHelpers(sb);   // R19: SelectCard min/max 무결성 2중 가드 헬퍼
                 sb.AppendLine();
                 if (isSelectCard && rulesForCb.Any(c => c.On == "SelectUnselect"))
                     sb.AppendLine("        // P1-4: SelectUnselect(MSG_SELECT_UNSELECT_CARD)는 OnSelectCard(min=finishable?0:1, max=1, hint)로 라우팅된다 (OnSelectUnselectCard 가상 메서드 없음)");
@@ -1690,29 +1697,63 @@ namespace WindBotAIEditor.Services
                     }
 
                     bool usePd = c.PreferDisabled && !c.SkipDisabled;
-                    var call = c.Pick == "themeMatch"
+                    string rawCall = c.Pick == "themeMatch"
                         ? themeCall
                         : (c.Pick == "chainCard" ? chainCall
                         : (c.Pick == "routeNext" ? routeCall
                         : (usePd
                             ? $"PickPreferDisabled({ruleSrc}, {pickMaxExpr}, {PolicyId(c.Pick)}, {c.Card}, {(c.OnlyEnemy ? "true" : "false")})"
                             : $"Pick({ruleSrc}, {pickMaxExpr}, {PolicyId(c.Pick)}, {c.Card})")));
+                    string exArg = "null";
+                    if (isSelectCard && c.ExcludeCards != null)
+                    {
+                        var ruleExIds = new List<int>();
+                        foreach (var exId in c.ExcludeCards)
+                            if (exId > 0)
+                                foreach (var aliasId in AliasIds(exId))
+                                    if (!ruleExIds.Contains(aliasId)) ruleExIds.Add(aliasId);
+                        if (ruleExIds.Count > 0) exArg = "new int[] { " + string.Join(", ", ruleExIds) + " }";
+                    }
                     var ruleNo = rulesForCb.IndexOf(c) + 1;
+                    var guard = parts.Count == 1 ? parts[0] : "(" + string.Join(" && ", parts) + ")";
+                    // R19: WRONG=0 영구 가드 — SelectCard 모든 선택 규칙 분기는
+                    //   ① matched.Count == 0 이면 이 규칙을 건너뛰고 다음 규칙으로(폴백) 넘어가고
+                    //   ② matched.Count > 0 이면 EnsureMinCount(matched, cards, min, max, ruleExcludeIds) 로 min/max/중복/후보 포함을 보증해 반환한다.
+                    //   pick="finish" 경로는 위에서 빈 List<ClientCard>() 를 그대로 반환하므로 이 가드를 타지 않는다(패딩 금지).
+                    if (isSelectCard)
+                    {
+                        bool dbg = debugLog;
+                        if (parts.Count == 0)
+                        {
+                            sb.AppendLine("            {");
+                            sb.AppendLine("                IList<ClientCard> __matched = " + rawCall + ";");
+                            if (dbg)
+                                sb.AppendLine($"                if (__matched != null && __matched.Count > 0) {{ LogHit({rid}, {ruleNo}, \"{CsStr(c.Pick)}\", {c.WhenCard}); return EnsureMinCount(__matched, cards, min, max, {exArg}); }}");
+                            else
+                                sb.AppendLine($"                if (__matched != null && __matched.Count > 0) return EnsureMinCount(__matched, cards, min, max, {exArg});");
+                            sb.AppendLine("            }");
+                            emitted++;
+                            continue;
+                        }
+                        sb.AppendLine($"            if ({guard})");
+                        sb.AppendLine("            {");
+                        sb.AppendLine("                IList<ClientCard> __matched = " + rawCall + ";");
+                        if (dbg)
+                            sb.AppendLine($"                if (__matched != null && __matched.Count > 0) {{ LogHit({rid}, {ruleNo}, \"{CsStr(c.Pick)}\", {c.WhenCard}); return EnsureMinCount(__matched, cards, min, max, {exArg}); }}");
+                        else
+                            sb.AppendLine($"                if (__matched != null && __matched.Count > 0) return EnsureMinCount(__matched, cards, min, max, {exArg});");
+                        sb.AppendLine("            }");
+                        emitted++;
+                        continue;
+                    }
                     if (parts.Count == 0)
                     {
-                        if (debugLog && isSelectCard)
-                            sb.AppendLine($"            {{ LogHit({rid}, {ruleNo}, \"{CsStr(c.Pick)}\", {c.WhenCard}); return {call}; }}");
-                        else
-                            sb.AppendLine($"            return {call};");
+                        sb.AppendLine($"            return {rawCall};");
                         decidedElsewhere = true;
                         break;
                     }
-                    var guard = parts.Count == 1 ? parts[0] : "(" + string.Join(" && ", parts) + ")";
                     // 2026-11-02 (C-1): 어느 규칙이 이겼는지 로그 (SelectCard 한정, debugEffectLog/JSONL ON 일 때만)
-                    if (debugLog && isSelectCard)
-                        sb.AppendLine($"            if ({guard}) {{ LogHit({rid}, {ruleNo}, \"{CsStr(c.Pick)}\", {c.WhenCard}); return {call}; }}");
-                    else
-                        sb.AppendLine($"            if ({guard}) return {call};");
+                    sb.AppendLine($"            if ({guard}) return {rawCall};");
                     emitted++;
                 }
 
@@ -1722,10 +1763,13 @@ namespace WindBotAIEditor.Services
                     {
                         // B-35: 공격 대상 선택(hint=549)은 규칙이 없으면 "이길 수 있는 가장 약한 상대"를 고른다
                         if (isSelectCard)
-                            sb.AppendLine("            if (hint == HintMsg.AttackTarget) return PickAttackTarget(" + srcList + ");   // B-35: 공격 대상 기본 정책");
+                            sb.AppendLine("            if (hint == HintMsg.AttackTarget) return EnsureMinCount(PickAttackTarget(" + srcList + "), cards, min, max, null);   // B-35 + R19: 공격 대상 기본 정책 (min 보장)");
                         if (debugLog && isSelectCard)
                             sb.AppendLine("            LogHit(\"fallback\", 0, \"fallback\", 0);   // 2026-11-02 (C-1): 규칙 미매칭 → 기본 폴백");
-                        sb.AppendLine($"            return Pick({srcList}, {sig.MaxExpr}, 0, 0);   // 남은 규칙 없음 → 목록 순서");
+                        if (isSelectCard)
+                            sb.AppendLine($"            return EnsureMinCount(Pick({srcList}, {sig.MaxExpr}, 0, 0), cards, min, max, null);   // 남은 규칙 없음 → 목록 순서 (R19: min 보장)");
+                        else
+                            sb.AppendLine($"            return Pick({srcList}, {sig.MaxExpr}, 0, 0);   // 남은 규칙 없음 → 목록 순서");
                     }
                     else if (needFilter)
                         sb.AppendLine($"            return base.{sig.Name}({sig.BaseArgs.Replace("cards", srcList)});  // 필터만 적용, 선택은 기본 AI");
@@ -3115,7 +3159,7 @@ namespace WindBotAIEditor.Services
         private static void EmitFreePlay(StringBuilder sb, List<ActionRule> actions, List<FinishTrigger> triggers,
             bool stopOthers, bool debugLog, bool hasEffectBlock, bool hasSummonForbid, bool hasNoUseForbid,
             bool setSpell, string setSpellKind, List<int> setSpellExclude, bool tributeGuard, bool themeNormalForbid,
-            List<int> tributeGuardExcept)
+            List<int> tributeGuardExcept, bool smartRepos)
         {
             // B-46: 제물 여력 가드에 예외 카드가 있으면 판정을 OR 로 완화한다
             string tribGuardExpr = "";
@@ -3163,6 +3207,9 @@ namespace WindBotAIEditor.Services
                 sb.AppendLine("            AddExecutor(ExecutorType.SpellSet, () => " + condGuard + "Card != null && Card.Data != null && "
                               + SpellSetKindExpression(setSpellKind) + SpellSetExcludeExpression(setSpellExclude)
                               + "); // 자유 플레이: 마함 세트");
+            // R19: 스마트 수비→공격 전환 — 모든 Main1 액션 뒤 · GoToBattlePhase 직전 (개별 Repos 액션 우선순위 보존)
+            if (smartRepos)
+                sb.AppendLine("            AddExecutor(ExecutorType.Repos, SmartMonsterRepos); // R19: 수비→공격 스마트 전환");
             if (!usedBattle && triggers.Count == 0)
                 sb.AppendLine("            AddExecutor(ExecutorType.GoToBattlePhase, () => Enemy.GetMonsterCount() == 0); // 자유 플레이");
         }
@@ -3182,6 +3229,221 @@ namespace WindBotAIEditor.Services
                 return true;
             }
             return false;
+        }
+
+        /// <summary>
+        /// R19 (2027-01-02): OnSelectCard min/max 무결성 2중 가드 헬퍼 — EnsureMinCount / IsInIntArray (C#5).
+        /// 반환 카드가 min 미만이면 pool 에서 패딩(1차: excludeIds 회피, 2차: 최후 안전망)해 Invalid card selection(WRONG)을 원천 차단한다.
+        /// </summary>
+        private static void EmitEnsureMinCountHelpers(StringBuilder sb)
+        {
+            sb.AppendLine("        // ==== R19 RuleCodeGen: SelectCard min/max 무결성 2중 가드 (C#5) ====");
+            sb.AppendLine("        private IList<ClientCard> EnsureMinCount(IList<ClientCard> picked, IList<ClientCard> pool, int min, int max, int[] excludeIds)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            List<ClientCard> res = new List<ClientCard>();");
+            sb.AppendLine("            if (pool == null) return res;");
+            sb.AppendLine("            int effMax = (max > 0 && max < pool.Count) ? max : pool.Count;");
+            sb.AppendLine("            int effMin = (min < 0) ? 0 : (min > effMax ? effMax : min);");
+            sb.AppendLine("            if (picked != null)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                for (int i = 0; i < picked.Count && res.Count < effMax; i++)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    ClientCard c = picked[i];");
+            sb.AppendLine("                    if (c != null && pool.Contains(c) && !res.Contains(c))");
+            sb.AppendLine("                        res.Add(c);");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            // 1차 패딩: excludeIds 제외 후보로 min 충족");
+            sb.AppendLine("            if (res.Count < effMin)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                for (int i = 0; i < pool.Count && res.Count < effMin; i++)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    ClientCard c = pool[i];");
+            sb.AppendLine("                    if (c == null || res.Contains(c)) continue;");
+            sb.AppendLine("                    if (IsInIntArray(c.Id, excludeIds)) continue;");
+            sb.AppendLine("                    res.Add(c);");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            // 2차 패딩(최후 안전망): excludeIds 무시하고 전체 pool 에서 min 강제 충족");
+            sb.AppendLine("            if (res.Count < effMin)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                for (int i = 0; i < pool.Count && res.Count < effMin; i++)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    ClientCard c = pool[i];");
+            sb.AppendLine("                    if (c == null || res.Contains(c)) continue;");
+            sb.AppendLine("                    res.Add(c);");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return res;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private bool IsInIntArray(int id, int[] arr)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (arr == null) return false;");
+            sb.AppendLine("            for (int i = 0; i < arr.Length; i++)");
+            sb.AppendLine("                if (arr[i] == id) return true;");
+            sb.AppendLine("            return false;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+        }
+
+        /// <summary>
+        /// R19 (2027-01-02): (A) SmartMonsterRepos — smartRepos == true 일 때만 방출하는 C#5 헬퍼 묶음.
+        /// 수비→공격 전환: 2턴 이후 Main1 · 앞면 수비 · ATK > 0 · 절대수비 제외, 킬각(Tier 1) → Lethal-Only 경계 → 빈 필드 직공(Tier 2) → 전투 우위(Tier 3).
+        /// </summary>
+        private static void EmitSmartReposHelpers(StringBuilder sb, AiProfile p)
+        {
+            int minAtk = p.ReposMinAttack;
+            var keep = new List<int>();
+            if (p.ReposKeepDefenseCards != null)
+                foreach (var id in p.ReposKeepDefenseCards) if (id > 0 && !keep.Contains(id)) keep.Add(id);
+            var lethal = new List<int>();
+            if (p.ReposLethalOnlyCards != null)
+                foreach (var id in p.ReposLethalOnlyCards) if (id > 0 && !lethal.Contains(id)) lethal.Add(id);
+
+            sb.AppendLine("        // ==== R19 RuleCodeGen: SmartMonsterRepos (C#5 / .NET 4.0 · legacy/iceygo 공용) ====");
+            sb.AppendLine("        private int _srSnapTurn = -1;");
+            sb.AppendLine("        private readonly List<ClientCard> _srPrevTurnMons = new List<ClientCard>();");
+            sb.AppendLine();
+            sb.AppendLine("        private void SrEnsureTurnSnapshot()");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (Duel == null || Bot == null) return;");
+            sb.AppendLine("            if (_srSnapTurn == Duel.Turn) return;");
+            sb.AppendLine("            _srSnapTurn = Duel.Turn;");
+            sb.AppendLine("            _srPrevTurnMons.Clear();");
+            sb.AppendLine("            IList<ClientCard> mons = Bot.GetMonsters();");
+            sb.AppendLine("            for (int i = 0; i < mons.Count; i++)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                if (mons[i] != null) _srPrevTurnMons.Add(mons[i]);");
+            sb.AppendLine("            }");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private bool IsReposHardKeepDefense(int id)");
+            sb.AppendLine("        {");
+            if (keep.Count == 0) sb.AppendLine("            return false;");
+            else sb.AppendLine("            return " + string.Join(" || ", keep.Select(id => "id == " + id).ToArray()) + ";");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private bool IsReposLethalOnly(int id)");
+            sb.AppendLine("        {");
+            if (lethal.Count == 0) sb.AppendLine("            return false;");
+            else sb.AppendLine("            return " + string.Join(" || ", lethal.Select(id => "id == " + id).ToArray()) + ";");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private bool SrIsPrevTurnMonster(ClientCard m)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (m == null) return false;");
+            sb.AppendLine("            for (int i = 0; i < _srPrevTurnMons.Count; i++)");
+            sb.AppendLine("                if (_srPrevTurnMons[i] == m) return true;");
+            sb.AppendLine("            return false;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private bool SmartMonsterRepos()");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (Duel == null || Bot == null || Enemy == null || Card == null) return false;");
+            sb.AppendLine("            if (Duel.Player != 0) return false;");
+            sb.AppendLine("            if (Card.Location != CardLocation.MonsterZone) return false;");
+            if (p.ReposAllowAtkToDef)
+                sb.AppendLine("            if (Card.IsFaceup() && Card.IsAttack() && Card.Attack == 0) return true;");
+            sb.AppendLine("            // [공용 하드 게이트] 2턴 이후 + Main1 + 앞면 수비 + ATK > 0 + 절대수비 제외");
+            sb.AppendLine("            if (Duel.Turn <= 1 || Duel.Phase != DuelPhase.Main1) return false;");
+            sb.AppendLine("            if (!Card.IsFaceup() || !Card.IsDefense()) return false;");
+            sb.AppendLine("            if (Card.Attack <= 0) return false;");
+            sb.AppendLine("            if (IsReposHardKeepDefense(Card.Id)) return false;");
+            sb.AppendLine();
+            sb.AppendLine("            // 카오스 MAX(55410871) 2배 관통 방어 예외");
+            sb.AppendLine("            if (Enemy.HasInMonstersZone(55410871, true)");
+            sb.AppendLine("                && (4000 - Card.Defense) * 2 > (4000 - Card.Attack))");
+            sb.AppendLine("                return true;");
+            sb.AppendLine();
+            sb.AppendLine("            // 보드 스탯 집계");
+            sb.AppendLine("            int enemyCount = 0;");
+            sb.AppendLine("            int enemyFacedown = 0;");
+            sb.AppendLine("            int maxEnemyAtk = -1;");
+            sb.AppendLine("            bool hasBeatable = false;");
+            sb.AppendLine("            IList<ClientCard> ems = Enemy.GetMonsters();");
+            sb.AppendLine("            for (int i = 0; i < ems.Count; i++)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                ClientCard e = ems[i];");
+            sb.AppendLine("                if (e == null) continue;");
+            sb.AppendLine("                enemyCount++;");
+            sb.AppendLine("                if (e.IsFacedown())");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    enemyFacedown++;");
+            sb.AppendLine("                    continue;");
+            sb.AppendLine("                }");
+            sb.AppendLine("                int ePow = e.GetDefensePower();");
+            sb.AppendLine("                if (e.IsAttack() && e.Attack > maxEnemyAtk) maxEnemyAtk = e.Attack;");
+            sb.AppendLine("                if (ePow >= 0 && Card.Attack > ePow) hasBeatable = true;");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine("            int atkBoardSum = 0;");
+            sb.AppendLine("            int myMaxAtk = Card.Attack;");
+            sb.AppendLine("            int extraReposableDefSum = 0;");
+            sb.AppendLine("            IList<ClientCard> bms = Bot.GetMonsters();");
+            sb.AppendLine("            for (int i = 0; i < bms.Count; i++)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                ClientCard m = bms[i];");
+            sb.AppendLine("                if (m == null || !m.IsFaceup()) continue;");
+            sb.AppendLine("                if (m.IsAttack())");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    if (m.Attack > 0) atkBoardSum += m.Attack;");
+            sb.AppendLine("                    if (m.Attack > myMaxAtk) myMaxAtk = m.Attack;");
+            sb.AppendLine("                }");
+            sb.AppendLine("                else if (m.IsDefense() && m != Card && m.Attack > 0");
+            sb.AppendLine("                    && !IsReposHardKeepDefense(m.Id) && SrIsPrevTurnMonster(m))");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    extraReposableDefSum += m.Attack;");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine("            // [Tier 1] 킬각 확정 (Lethal) — Lethal-Only 포함 전면 개방");
+            sb.AppendLine("            if (enemyCount == 0)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                if (atkBoardSum + Card.Attack + extraReposableDefSum >= Enemy.LifePoints)");
+            sb.AppendLine("                    return true;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            else if (enemyFacedown == 0)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                int enemyPowerSum = 0;");
+            sb.AppendLine("                int maxEnemyPower = -1;");
+            sb.AppendLine("                bool allClearable = true;");
+            sb.AppendLine("                for (int i = 0; i < ems.Count; i++)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    ClientCard e = ems[i];");
+            sb.AppendLine("                    if (e == null) continue;");
+            sb.AppendLine("                    int p = e.GetDefensePower();");
+            sb.AppendLine("                    if (p > maxEnemyPower) maxEnemyPower = p;");
+            sb.AppendLine("                    if (e.IsAttack()) enemyPowerSum += e.Attack;");
+            sb.AppendLine("                    else enemyPowerSum += myMaxAtk;");
+            sb.AppendLine("                }");
+            sb.AppendLine("                if (myMaxAtk <= maxEnemyPower) allClearable = false;");
+            sb.AppendLine("                int projectedDmg = (atkBoardSum + Card.Attack + extraReposableDefSum) - enemyPowerSum;");
+            sb.AppendLine("                if (allClearable && projectedDmg >= Enemy.LifePoints)");
+            sb.AppendLine("                    return true;");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine("            // [Lethal-Only 경계선] 고수비 벽 카드는 비킬각에서 무조건 수비 유지");
+            sb.AppendLine("            if (IsReposLethalOnly(Card.Id)) return false;");
+            sb.AppendLine();
+            sb.AppendLine("            // [Tier 2] 상대 몬스터 0장 직공 가치 확보");
+            sb.AppendLine("            if (enemyCount == 0)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                if (Card.Attack >= " + minAtk + " || Card.Attack >= Card.Defense)");
+            sb.AppendLine("                    return true;");
+            sb.AppendLine("                return false;");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine("            // [Tier 3] 전투 우위 (격파 가능 대상 존재 + ATK >= DEF + 역공 치명타 방어)");
+            sb.AppendLine("            if (Card.Attack >= " + minAtk + " && Card.Attack >= Card.Defense && hasBeatable)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                if (maxEnemyAtk <= Card.Attack || myMaxAtk > maxEnemyAtk || Bot.LifePoints >= 3000)");
+            sb.AppendLine("                    return true;");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine("            return false;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
         }
 
         /// <summary>

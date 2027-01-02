@@ -109,6 +109,21 @@ namespace WindBotAIEditor.Services
             // R10 Phase 2: iceygo desc 변환 사전 경고 (rules.json 은 raw64 무손실 유지 — 코드젠 방출 시에만 변환)
             ValidateDescCollisions(report, actions, choices, forbids);
             ValidateRawDescLiterals(report, profile, actions, target);
+            // R19 (2027-01-02): SmartMonsterRepos 설정 경량 경고
+            if (profile.SmartRepos)
+            {
+                if (profile.ReposKeepDefenseCards != null && profile.ReposLethalOnlyCards != null)
+                {
+                    var dupIds = profile.ReposKeepDefenseCards.Where(id => id > 0 && profile.ReposLethalOnlyCards.Contains(id)).Distinct().ToList();
+                    if (dupIds.Count > 0)
+                        Add(report, "warn", "VAL307", "profile", -1, "",
+                            "smartRepos: reposKeepDefenseCards 와 reposLethalOnlyCards 에 같은 카드가 중복됩니다 [" +
+                            string.Join(", ", dupIds.Select(x => x.ToString())) + "] — 절대수비(KeepDefense)가 우선 적용됩니다");
+                }
+                if (profile.ReposMinAttack <= 0)
+                    Add(report, "warn", "VAL307", "profile", -1, "",
+                        "smartRepos: reposMinAttack=" + profile.ReposMinAttack + " — 0 이하면 Tier 2/3 전환 하한이 무력화됩니다(기본 1500)");
+            }
             return report;
         }
 
@@ -269,6 +284,30 @@ namespace WindBotAIEditor.Services
                 if (!seen.Add(key))
                     Add(r, "warn", "VAL304", "actions", i, rid,
                         "동일한 행동 규칙이 중복되었습니다 (" + a.Type + " card=" + a.Card + ")");
+
+                // R19: Repos 액션은 summonPosition 을 해석하지 않는다(코어가 ReposableCards 로만 제시) — 경량 경고
+                if (string.Equals(a.Type, "Repos", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(a.SummonPosition, "any", StringComparison.OrdinalIgnoreCase))
+                    Add(r, "warn", "VAL305", "actions", i, rid,
+                        "Repos 행동은 summonPosition('" + a.SummonPosition + "')을 해석하지 않습니다 — any 로 두세요");
+            }
+
+            // R19: 같은 카드의 posActions 상충(attack vs defense) — SelectPosition 선택이 등록/우선순위 순서로 덮어써진다
+            for (var i = 0; i < actions.Count; i++)
+            {
+                var a = actions[i];
+                if (a == null || a.Card <= 0) continue;
+                if (a.SummonPosition != "attack" && a.SummonPosition != "defense") continue;
+                for (var j = i + 1; j < actions.Count; j++)
+                {
+                    var b = actions[j];
+                    if (b == null || b.Card != a.Card) continue;
+                    if (b.SummonPosition != "attack" && b.SummonPosition != "defense") continue;
+                    if (string.Equals(a.SummonPosition, b.SummonPosition, StringComparison.OrdinalIgnoreCase)) continue;
+                    Add(r, "warn", "VAL306", "actions", j, RuleLabel(b, j),
+                        "같은 카드(" + a.Card + ")의 posActions 상충: #" + i + "=" + a.SummonPosition +
+                        " vs #" + j + "=" + b.SummonPosition + " — SelectPosition 선택이 뒤 규칙으로 덮어써질 수 있습니다");
+                }
             }
         }
 

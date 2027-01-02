@@ -3398,9 +3398,14 @@ namespace WindBotAIEditor
                           && src.IndexOf("if (c.Id != lc.Id || c.Controller != lc.Controller) continue;", StringComparison.Ordinal) >= 0;
             // 2026-10-30: 첫 인자는 allowedCards / ds<n>(무효 제외) / pool<n>(제외 카드) / rs<n>(내성 제외) 중 하나일 수 있다
             var gateOk = System.Text.RegularExpressions.Regex.IsMatch(src, @"PickChainCard_1\(\w+, 1\)\.Count > 0");
-            var callOk = System.Text.RegularExpressions.Regex.IsMatch(src, @"return PickChainCard_1\(\w+, max\);");
+            // R19: SelectCard 모든 분기가 __matched + EnsureMinCount 로 감싸진다(WRONG=0 가드).
+            // 이전 직접 반환 형태도 계속 허용한다.
+            var callOk = System.Text.RegularExpressions.Regex.IsMatch(src, @"return PickChainCard_1\(\w+, max\);")
+                         || (System.Text.RegularExpressions.Regex.IsMatch(src, @"IList<ClientCard> __matched = PickChainCard_1\(\w+, [^)]+\);")
+                             && System.Text.RegularExpressions.Regex.IsMatch(src, @"return EnsureMinCount\(__matched, cards, min, max, "));
             var noStaticOk = src.IndexOf("private static IList<ClientCard> PickChainCard_", StringComparison.Ordinal) < 0;
-            var fallbackOk = System.Text.RegularExpressions.Regex.IsMatch(src, @"return Pick\(\w+, max, 0, 0\);");
+            var fallbackOk = System.Text.RegularExpressions.Regex.IsMatch(src, @"return Pick\(\w+, max, 0, 0\);")
+                             || System.Text.RegularExpressions.Regex.IsMatch(src, @"return EnsureMinCount\(Pick\(\w+, [^)]+, 0, 0\), cards, min, max, null\);");
             var dupOk = OverrideCount(src, "public override IList<ClientCard> OnSelectCard(") == 1;
             var whenCardOk = src.IndexOf("Card.IsCode(97268402)", StringComparison.Ordinal) >= 0;
 
