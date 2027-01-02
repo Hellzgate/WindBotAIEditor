@@ -375,14 +375,23 @@ namespace WindBotAIEditor.Services
                             "SelectOption 규칙(whenCard=" + c.WhenCard + ")에 optionDesc 가 없습니다 — 옵션 목록이 다를 때 오선택 위험이 있습니다(optionDesc 는 (카드ID<<20)|n)");
                     else if (c.OptionDesc != 0)
                     {
-                        var hi = c.OptionDesc >> 20;
-                        var lo = c.OptionDesc & 0xFFFFF;
-                        if (hi <= 0 || lo >= 16)
-                            Add(r, "warn", "VAL207", "choices", i, rid,
-                                "optionDesc " + c.OptionDesc + " 형식이 의심됩니다 — (카드ID<<20)|n, n=0..15 이어야 합니다");
-                        if (c.WhenCard > 0 && hi != c.WhenCard)
-                            Add(r, "warn", "VAL208", "choices", i, rid,
-                                "optionDesc 상위 카드ID(" + hi + ")가 whenCard(" + c.WhenCard + ")와 다릅니다");
+                        // R22 패치 1 (P2, 2027-01-02): EDOPro `!system` 고정 상수(desc 상위 카드ID 없음)는
+                        //   VAL207((카드ID<<20)|n 형식) · VAL208(상위 카드ID ≠ whenCard) 검사의 대상이 아니다.
+                        //   근거: `strings.conf` `!system` — 1056 Fusion / 1057 Ritual / 1063 Synchro / 1073 Xyz / 1074 Pendulum
+                        //   (차원 장벽 `c83326048.lua` 의 `Duel.SelectOption(tp,1057,1056,1063,1073,1074)`),
+                        //   60/61 Heads·Tails(코인·주사위), 573/574 ToHand·ToGY, 치환 결과 1152/1153/1190/1191.
+                        //   화이트리스트는 **정확히 일치하는 값만** 면제한다(hi==0 범위 일괄 면제 금지 — 오타 감지 보존).
+                        if (!IsSystemOptionDesc(c.OptionDesc))
+                        {
+                            var hi = c.OptionDesc >> 20;
+                            var lo = c.OptionDesc & 0xFFFFF;
+                            if (hi <= 0 || lo >= 16)
+                                Add(r, "warn", "VAL207", "choices", i, rid,
+                                    "optionDesc " + c.OptionDesc + " 형식이 의심됩니다 — (카드ID<<20)|n, n=0..15 이어야 합니다");
+                            if (c.WhenCard > 0 && hi != c.WhenCard)
+                                Add(r, "warn", "VAL208", "choices", i, rid,
+                                    "optionDesc 상위 카드ID(" + hi + ")가 whenCard(" + c.WhenCard + ")와 다릅니다");
+                        }
                         // R10 Phase 2 (VAL215): iceygo OnSelectOption 은 NormalizeOptionDesc(ConvertDesc64(raw)) 로 치환된다
                         // R20: OnSelectYesNo 는 ConvertDesc64(raw) 그대로 비교(NormalizeOptionDesc 금지) → info 문구는 SelectOption 한정.
                         if (c.OptionDesc > 0)
@@ -572,6 +581,31 @@ namespace WindBotAIEditor.Services
         }
 
         // ---------------------------------------------------------------- R10 Phase 2: iceygo desc 사전 검사
+
+        /// <summary>
+        /// R22 패치 1 (P2): VAL207/VAL208 면제 대상 — EDOPro <c>strings.conf</c> <c>!system</c> 고정 상수 화이트리스트.
+        /// <para>이 값들은 <c>(카드ID&lt;&lt;20)|n</c> 형식이 아니라 <c>code == 0</c> 인 시스템 문자열이라, 형식 검사( VAL207 )와
+        /// whenCard 일치 검사( VAL208 )가 <b>구조적으로 오탐</b>이다. 근거 상수:</para>
+        /// <para>60 Heads · 61 Tails · 62/63 Heads/Tails effect(코인·주사위 옵션) · 573 Add to hand · 574 Send to GY ·
+        /// 1056 Fusion · 1057 Ritual · 1063 Synchro · 1073 Xyz · 1074 Pendulum(차원 장벽 <c>c83326048.lua</c>) ·
+        /// 1152 SpSummon · 1153 Set · 1190 ToHand · 1191 ToGY(<c>IceygoDesc.NormalizeOptionDesc</c> 치환 결과).</para>
+        /// <para>화이트리스트에 없는 값은 종전대로 VAL207/VAL208 을 낸다(오타·형식 오류 감지 보존).</para>
+        /// </summary>
+        private static readonly int[] SystemOptionDescWhitelist =
+        {
+            60, 61, 62, 63,
+            573, 574,
+            1056, 1057, 1063, 1073, 1074,
+            1152, 1153, 1190, 1191
+        };
+
+        /// <summary>optionDesc 가 알려진 <c>!system</c> 고정 상수인가 — 값 **정확 일치**만 인정한다.</summary>
+        private static bool IsSystemOptionDesc(long optionDesc)
+        {
+            for (var k = 0; k < SystemOptionDescWhitelist.Length; k++)
+                if (optionDesc == SystemOptionDescWhitelist[k]) return true;
+            return false;
+        }
 
         /// <summary>VAL316: sid(하위 20비트) &gt;= 16 절삭 또는 int32 오버플로 — iceygo ConvertDesc64 에서 값이 달라진다.</summary>
         private static void CheckDescConversion(ValidationReport r, string section, int index, string ruleId, long raw, string field)

@@ -1891,7 +1891,12 @@ namespace WindBotAIEditor.Services
                 }
                 if (dbgOption)
                 {
-                    if (!done) sb.AppendLine("            if (idx < 0) { int b = base.OnSelectOption(options); idx = (b >= 0 && options != null && b < options.Count) ? b : 0; }   // 조건 불충족 → 기본 동작(0 이상 보정, 로그는 1회)");
+                    // R22 패치 1 (2027-01-02): 규칙 미매치 시 **0 강제 보정 금지** → -1 그대로 반환.
+                    //   엔진 GameAI.OnSelectOption 은 콜백이 -1 이면 AI.SelectOption(m_option) 예약값(preselected)을 쓰고,
+                    //   그것도 없으면 0(default)으로 폴백한다. 여기서 0 을 반환하면 callback 으로 확정되어
+                    //   DefaultDimensionalBarrier() 등이 미리 예약한 옵션(차원 장벽 Ritual/Fusion/Synchro/Xyz/Pendulum)이
+                    //   Ritual(0)로 덮인다 → 미매치는 엔진에 위임한다.
+                    if (!done) sb.AppendLine("            if (idx < 0) { int b = base.OnSelectOption(options); idx = (b >= 0 && options != null && b < options.Count) ? b : -1; }   // 조건 불충족 → -1(pass) 그대로 반환(엔진 preselected/default 존중)");
                     // 옵션 **전체 목록**을 남긴다 (무제물/제물 같은 소환 방법 선택 인덱스를 알아내기 위해)
                     sb.AppendLine("            string optStr = \"\";");
                     sb.AppendLine("            if (options != null)");
@@ -1900,8 +1905,10 @@ namespace WindBotAIEditor.Services
                     sb.AppendLine("                    if (oi > 0) optStr += \",\";");
                     sb.AppendLine("                    optStr += options[oi].ToString();");
                     sb.AppendLine("                }");
-                    sb.AppendLine("            if (_logJsonl) LogLine(\"{\\\"ts\\\":\\\"\" + DateTime.Now.ToString(\"yyyy-MM-ddTHH:mm:ss\") + \"\\\",\\\"type\\\":\\\"option\\\",\\\"card\\\":\\\"\" + (Card != null ? Card.Id.ToString() : \"-\") + \"\\\",\\\"n\\\":\" + (options != null ? options.Count : 0) + \",\\\"opts\\\":[\" + optStr + \"],\\\"index\\\":\" + idx.ToString() + \"}\");   // P1-9: JSONL");
-                    sb.AppendLine("            else LogLine(\"[AI-EDITOR] option card=\" + (Card != null ? Card.Id.ToString() : \"-\") + \" n=\" + (options != null ? options.Count : 0) + \" opts=[\" + optStr + \"] -> \" + idx.ToString() + StateStr());   // B-27 + 상태");
+                    // R22 패치 1: 미매치 패스(-1)를 명시 규칙의 -> 0 과 로그에서 구분한다 (R22 P0-1 진단 재발 방지).
+                    sb.AppendLine("            string optIdx = idx < 0 ? \"-1(pass)\" : idx.ToString();");
+                    sb.AppendLine("            if (_logJsonl) LogLine(\"{\\\"ts\\\":\\\"\" + DateTime.Now.ToString(\"yyyy-MM-ddTHH:mm:ss\") + \"\\\",\\\"type\\\":\\\"option\\\",\\\"card\\\":\\\"\" + (Card != null ? Card.Id.ToString() : \"-\") + \"\\\",\\\"n\\\":\" + (options != null ? options.Count : 0) + \",\\\"opts\\\":[\" + optStr + \"],\\\"index\\\":\" + idx.ToString() + \"}\");   // P1-9: JSONL (index 는 숫자 유지)");
+                    sb.AppendLine("            else LogLine(\"[AI-EDITOR] option card=\" + (Card != null ? Card.Id.ToString() : \"-\") + \" n=\" + (options != null ? options.Count : 0) + \" opts=[\" + optStr + \"] -> \" + optIdx + StateStr());   // B-27 + 상태 (음수는 -1(pass) = 엔진 preselected/default 위임)");
                     sb.AppendLine("            return idx;");
                 }
                 else if (!done) sb.AppendLine("            return base.OnSelectOption(options);   // 조건 불충족 → 기본 동작");

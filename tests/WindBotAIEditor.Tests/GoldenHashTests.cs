@@ -9,18 +9,39 @@ namespace WindBotAIEditor.Tests
 {
     /// <summary>
     /// 정본 3종(SG/DTW/RM) × (legacy/iceygo) 6개 생성 C# 의 SHA-256 0-diff 골든 회귀 + C# 5 금지 문법 스캔.
-    /// 골든 기준: D:\rea-out\_probe\r20\build\golden_w3a (MD5SUMS.txt / fixtures\golden_hashes.json).
     /// </summary>
+    /// <remarks>
+    /// R22 패치 1 (2027-01-02) 재기준화 — 두 가지를 함께 반영했다.
+    /// <list type="number">
+    /// <item>환경 의존 헤더 정규화: 생성물의 <c>// 열린 CDB texts.desc 스캔: unique N · 공식 M …</c> 줄은 로컬 CDB 집합
+    /// (<c>D:\edopro\repositories</c>) 이 바뀔 때마다 값이 달라져 **코드젠 회귀와 무관하게** 골든이 깨졌다
+    /// (R22 패치 전 실측: 6/6 실패 — 코드 diff 0, 헤더 카운트만 25447/20316 → 25450/20319). 그래서 이 줄만 정규화하고
+    /// 나머지 바이트는 그대로 해시한다.</item>
+    /// <item>R22 코드젠 패치(OnSelectOption 미매치 <c>-1(pass)</c>) 반영.</item>
+    /// </list>
+    /// 골든 기준 아티팩트(정규화 사본 + MD5SUMS): <c>D:\rea-out\_probe\r22\build\golden_r22</c>
+    /// (직전 기준 <c>D:\rea-out\_probe\r20\build\golden_w3a</c> 는 원본 그대로 보존).
+    /// </remarks>
     public sealed class GoldenHashTests : IClassFixture<CdbFixture>
     {
         public static IEnumerable<object[]> GoldenCases()
         {
-            yield return new object[] { "SunGodTimeWizardExecutor", "legacy", "42654fd9eda15255ff73d6cfa7b74dffae9512691397245d90ceabe765db99c7", 683087 };
-            yield return new object[] { "SunGodTimeWizardExecutor", "iceygo", "c6a2f7ce902d7de1bdd9ab56ccdb68b0f6c594aa461404c1f79ecd19d612b74c", 701490 };
-            yield return new object[] { "DarkTimeWizardExecutor", "legacy", "80bc0217a728a6215955bd4f40739c9457b4c855e1765289fc821c8cc1e77423", 488772 };
-            yield return new object[] { "DarkTimeWizardExecutor", "iceygo", "2d9fa42703b5a9c31c94b7540eb7aef3e769e30576e74986f7d5b01e660c35d5", 508080 };
-            yield return new object[] { "raisemoonExecutor", "legacy", "1d2d056b17eb4b5338b6ea39b2d284c02bff0c3232b58a41fbb97f2635fdfb94", 251399 };
-            yield return new object[] { "raisemoonExecutor", "iceygo", "9ca53f33596f5103e4e4bb0dec8d56a6a37153cdd8cb61309fc294b2d8269f8a", 263553 };
+            yield return new object[] { "SunGodTimeWizardExecutor", "legacy", "476f65bdd86750500ac0323f970c3c424124e8ae388d5caca3e1b5bee5d705f4", 683163 };
+            yield return new object[] { "SunGodTimeWizardExecutor", "iceygo", "cf40b7ca5b2789828b1d79962e6e479e26790160ae6350eab1a16326ba12239d", 701566 };
+            yield return new object[] { "DarkTimeWizardExecutor", "legacy", "c617a75751c3c730025506b74a2977ffea5f13687a303403a0b2196998691936", 488833 };
+            yield return new object[] { "DarkTimeWizardExecutor", "iceygo", "2e1df0b71782c4f9892715eaf1cb170302a6c0db3baab5a94bb8a4f8f9b714de", 508141 };
+            yield return new object[] { "raisemoonExecutor", "legacy", "310080c80c06dea2c7bce338c8c28f1b8fcf73d4a0ab5652366e126ba4df792c", 251317 };
+            yield return new object[] { "raisemoonExecutor", "iceygo", "4f4708a14d2c604e114d9031c7f1a44a61da6a0818cabc2f8dde433cb8ee8a88", 263471 };
+        }
+
+        /// <summary>로컬 CDB 집합에 따라 값이 바뀌는 헤더 줄 — 골든 비교 전에 고정 문자열로 치환한다(줄바꿈은 보존).</summary>
+        private static readonly Regex EnvironmentHeader = new Regex(
+            @"(?m)^(\s*// 열린 CDB texts\.desc 스캔:)[^\r\n]*", RegexOptions.Compiled);
+
+        private static string NormalizeEnvironmentHeader(string src)
+        {
+            // "${1}" — "$1" 뒤에 숫자가 붙으면 PowerShell/C# 치환에서 변수로 오인될 수 있어 중괄호 표기 사용
+            return EnvironmentHeader.Replace(src, "${1} <환경 의존 카운트 정규화>");
         }
 
         public static byte[] GoldenBytes(string stem, string target)
@@ -30,11 +51,20 @@ namespace WindBotAIEditor.Tests
             return new UTF8Encoding(false).GetBytes(RuleCodeGen.Generate(profile, t));
         }
 
+        /// <summary>골든 해시 비교용 바이트 — 환경 의존 헤더만 정규화한 뒤 UTF-8(BOM 없음) 인코딩.</summary>
+        public static byte[] NormalizedGoldenBytes(string stem, string target)
+        {
+            var profile = CdbFixture.LoadProfile(stem);
+            var t = target == "iceygo" ? BuildTarget.Iceygo : BuildTarget.Legacy;
+            var src = NormalizeEnvironmentHeader(RuleCodeGen.Generate(profile, t));
+            return new UTF8Encoding(false).GetBytes(src);
+        }
+
         [Theory]
         [MemberData(nameof(GoldenCases))]
         public void Canonical_Generate_Matches_Golden_Sha256(string stem, string target, string expectedSha256, int expectedBytes)
         {
-            var bytes = GoldenBytes(stem, target);
+            var bytes = NormalizedGoldenBytes(stem, target);
             Assert.Equal(expectedBytes, bytes.Length);
             var actual = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
             Assert.Equal(expectedSha256, actual);
