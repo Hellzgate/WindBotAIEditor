@@ -1,0 +1,29 @@
+{
+  "generatedFrom": "golden_w3a",
+  "files": {
+    "DarkTimeWizardExecutor_legacy": {
+      "sha256": "80bc0217a728a6215955bd4f40739c9457b4c855e1765289fc821c8cc1e77423",
+      "bytes": 488772
+    },
+    "raisemoonExecutor_iceygo": {
+      "sha256": "9ca53f33596f5103e4e4bb0dec8d56a6a37153cdd8cb61309fc294b2d8269f8a",
+      "bytes": 263553
+    },
+    "SunGodTimeWizardExecutor_iceygo": {
+      "sha256": "c6a2f7ce902d7de1bdd9ab56ccdb68b0f6c594aa461404c1f79ecd19d612b74c",
+      "bytes": 701490
+    },
+    "DarkTimeWizardExecutor_iceygo": {
+      "sha256": "2d9fa42703b5a9c31c94b7540eb7aef3e769e30576e74986f7d5b01e660c35d5",
+      "bytes": 508080
+    },
+    "raisemoonExecutor_legacy": {
+      "sha256": "1d2d056b17eb4b5338b6ea39b2d284c02bff0c3232b58a41fbb97f2635fdfb94",
+      "bytes": 251399
+    },
+    "SunGodTimeWizardExecutor_legacy": {
+      "sha256": "42654fd9eda15255ff73d6cfa7b74dffae9512691397245d90ceabe765db99c7",
+      "bytes": 683087
+    }
+  }
+}

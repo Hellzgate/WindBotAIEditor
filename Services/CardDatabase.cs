@@ -240,16 +240,87 @@ namespace WindBotAIEditor.Services
                 catch { /* 깨진 cdb 는 건너뛴다 */ }
             }
 
-            var index = new Dictionary<int, IReadOnlyList<int>>(namesById.Count);
+            // R20 항목 9-1(b): datas.alias 관계도 union-find 로 합친다.
+            //   영문 CDB 와 한국어/프리 CDB 는 텍스트 이름이 달라 이름 매칭만으로는 연결되지 않는다.
+            //   (예: 24203750↔24203749, 프리 ID↔정식 ID 의 alias 체인)
+            var parent = new Dictionary<int, int>();
+            int FindRoot(int x)
+            {
+                int p;
+                if (!parent.TryGetValue(x, out p)) { parent[x] = x; return x; }
+                if (p == x) return x;
+                int root = FindRoot(p);
+                parent[x] = root;
+                return root;
+            }
+            void UnionIds(int a, int b)
+            {
+                if (a <= 0 || b <= 0) return;
+                int ra = FindRoot(a);
+                int rb = FindRoot(b);
+                if (ra == rb) return;
+                if (ra < rb) parent[rb] = ra; else parent[ra] = rb;
+            }
+
             foreach (var kv in namesById)
             {
-                var group = new SortedSet<int> { kv.Key };
+                FindRoot(kv.Key);
                 foreach (var name in kv.Value)
                 {
                     if (!idsByName.TryGetValue(name, out var ids)) continue;
-                    foreach (var other in ids) group.Add(other);
+                    foreach (var other in ids) UnionIds(kv.Key, other);
                 }
-                index[kv.Key] = group.Count == 1 ? new[] { kv.Key } : group.ToList();
+            }
+
+            // 2026 (R20): CDB 여러 개에 같은 ID 의 alias 가 충돌하는 경우(예: 러시 듀얼 팩/prerelease)가 있어
+            //   ID별 alias 후보가 정확히 1개일 때만(일관된 관계) union 한다. 충돌 ID 는 이름 매칭만 사용한다.
+            var aliasTargets = new Dictionary<int, HashSet<int>>();
+            foreach (var entry in _conns)
+            {
+                if (!entry.HasDatas) continue;
+                try
+                {
+                    using var cmd = entry.Conn.CreateCommand();
+                    cmd.CommandText = "SELECT id, alias FROM datas WHERE alias IS NOT NULL AND alias <> 0";
+                    using var r = cmd.ExecuteReader();
+                    while (r.Read())
+                    {
+                        if (r.IsDBNull(0) || r.IsDBNull(1)) continue;
+                        var cid = r.GetInt32(0);
+                        var alias = r.GetInt32(1);
+                        if (cid <= 0 || alias <= 0 || cid == alias) continue;
+                        if (!aliasTargets.TryGetValue(cid, out var set))
+                        {
+                            set = new HashSet<int>();
+                            aliasTargets[cid] = set;
+                        }
+                        set.Add(alias);
+                    }
+                }
+                catch { /* datas 테이블이 없거나 깨진 cdb 는 건너뛴다 */ }
+            }
+            foreach (var kv in aliasTargets)
+            {
+                if (kv.Value.Count != 1) continue;
+                foreach (var alias in kv.Value) UnionIds(kv.Key, alias);
+            }
+
+            var groups = new Dictionary<int, SortedSet<int>>();
+            foreach (var id in parent.Keys.ToList())
+            {
+                var root = FindRoot(id);
+                if (!groups.TryGetValue(root, out var members))
+                {
+                    members = new SortedSet<int>();
+                    groups[root] = members;
+                }
+                members.Add(id);
+            }
+            var index = new Dictionary<int, IReadOnlyList<int>>(parent.Count);
+            foreach (var members in groups.Values)
+            {
+                var list = members.ToList();
+                foreach (var id in list) index[id] = list;
             }
             _aliasIndex = index;
             return index;

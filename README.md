@@ -6,7 +6,7 @@
 
 **덱을 지정하고, 그 AI가 할 행동을 유희왕식 규칙으로 편집해 저장한 뒤, 그 AI로 듀얼**하는 도구.
 
-> 앱 버전 **1.17.0** · 규칙 스키마 **13** (schemaVersion 13, 구버전 11~12 JSON 자동 마이그레이션)
+> 앱 버전 **1.18.0** · 규칙 스키마 **13** (schemaVersion 13, 구버전 11~12 JSON 자동 마이그레이션)
 
 - UI: WPF (.NET 8)
 - 플러그인 컴파일: .NET Framework 4.0 `csc.exe` (WindBot이 4.0 기반)
@@ -573,7 +573,7 @@ EDOPro 가 직접 띄운 봇(인자 없음)에서도 엔진별 대사가 적용�
 > 덱/봇 목록을 수정한 뒤에는 **WindBot 과 EDOPro 를 재시작**해야 한다.
 > (에디터의 저장/재읽기 자체는 `--decktest` 로 검증됨: write/read/update/list 모두 PASS)
 
-헤드리스 CLI (앱 1.17.0 / 스키마 13):
+헤드리스 CLI (앱 1.18.0 / 스키마 13):
 
 ```powershell
 WindBotAIEditor.exe --help                                 # 전체 명령 도움말 (창 안 뜸)

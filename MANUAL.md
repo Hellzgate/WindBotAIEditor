@@ -1,7 +1,7 @@
 ﻿# WindBot AI 에디터 — 사용설명서
 
 > 대상: EDOPro(WindBot Ignite)·iceygo에서 **커스텀 AI 봇**을 만들고 싶은 사용자
-> 버전: 앱 1.17.0 · 규칙 스키마 13 · 문서 갱신 2027-01-01 (R17)
+> 버전: 앱 1.18.0 · 규칙 스키마 13 · 문서 갱신 2027-01-02 (R20)
 > 지원: **Windows**(편집기 + WindBot) · **Android**(WindBot 내장, 같은 봇 패키지 사용)
 
 ---
@@ -554,7 +554,7 @@ D-5. 로비에서 봇 선택
 ### 19-2. CLI (창 없이)
 ```
 WindBotAIEditor.exe --help                                  전체 명령 도움말
-WindBotAIEditor.exe --version                               앱 버전(1.17.0) · 규칙 스키마(13)
+WindBotAIEditor.exe --version                               앱 버전(1.18.0) · 규칙 스키마(13)
 WindBotAIEditor.exe --build <rules.json> [<WindBot폴더>] [--target legacy|iceygo] [--iceygo-exe <path>] [--out-dir <폴더>] [--skip-preverify] [--cdb-root <폴더>]   규칙 → DLL
 WindBotAIEditor.exe --check <rules.json> [--target legacy|iceygo]   C#5 컴파일 사전검증 (ProfileJsonGuard 적용)
 WindBotAIEditor.exe --gen   <rules.json> <out.cs> [WindBot] [--target legacy|iceygo]  소스만 생성

@@ -170,12 +170,20 @@ namespace WindBotAIEditor.Controls
             SetCard(info.Id);
         }
 
+        /// <summary>R20: 사용자가 카드를 확정(SetCard)해 CardId 가 실제로 바뀌었을 때.</summary>
+        public event EventHandler? CardIdCommitted;
+
         private void SetCard(int id)
         {
+            var old = CardId;
             _suppress = true;
             CardId = id;
             _suppress = false;
             SyncText();
+            if (old != id)
+            {
+                try { CardIdCommitted?.Invoke(this, EventArgs.Empty); } catch { }
+            }
         }
     }
 }

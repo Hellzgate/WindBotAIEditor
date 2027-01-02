@@ -369,6 +369,13 @@ namespace WindBotAIEditor.Models
         public int RevealLimit { get; set; }
 
         /// <summary>
+        /// R20 항목 9-3: pick="finish" 최소 공개/선택 장수 (0 = 미사용, 기존 생성 코드 무변화).
+        /// 양수이면 OnSelectCard 에 선택 누적 카운터(_unselectPicked)를 방출하고,
+        /// finish 조건에 _unselectPicked >= RevealMinPicked 를 추가한다.
+        /// </summary>
+        public int RevealMinPicked { get; set; }
+
+        /// <summary>
         /// B-77/v16c: SelectCard 선택 장수 상한 (0 = 상한 없음).
         /// 양수이면 생성 OnSelectCard 의 Pick 에 전달하는 max 를
         /// Math.Max(min, Math.Min(max, PickMax)) 로 캡한다(min 미달 방지).
@@ -1802,6 +1809,8 @@ namespace WindBotAIEditor.Models
             // 2026-11-01: 파괴 효과 판단용 — "파괴 내성"만 제외한 수 (대상 내성과 별개)
             new ConditionKind { Id = "enemyDestructibleCount", Label = "상대 필드 파괴 가능 몬스터 수", NeedsValue = true },
             new ConditionKind { Id = "myDestructibleCount",    Label = "내 필드 파괴 가능 몬스터 수", NeedsValue = true },
+            // R20 항목 9-2: 내 필드 "효과로 파괴 가능한" 몬스터 수 (파괴내성 + CDB 자동 내성 + 조건부 예외 반영)
+            new ConditionKind { Id = "myEffectDestructibleCount", Label = "내 필드 효과로 파괴 가능 몬스터 수", NeedsValue = true },
             // 2026-11-01: "필드에 세트(뒷면)된 특정 카드" — hasOnField 는 앞/뒤면 구분이 없다
             new ConditionKind { Id = "fieldHasFacedownCard", Label = "필드에 뒷면(세트)인 특정 카드", NeedsValue = false, NeedsCard = true, NeedsSide = true },
             // 2026-11-01: "패 또는 필드에 세트" — AND/OR 좌결합 한계 때문에 한 조건으로 묶는다

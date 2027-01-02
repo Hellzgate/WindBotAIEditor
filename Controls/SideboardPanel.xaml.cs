@@ -66,6 +66,13 @@ namespace WindBotAIEditor.Controls
 
         public bool HeadlessMode { get; set; }
 
+        /// <summary>R20: 사용자 편집으로 사이드 문서가 바뀌었을 때 (MainWindow dirty 추적용).</summary>
+        public event EventHandler? ProfileChanged;
+        private void NotifyChanged()
+        {
+            try { ProfileChanged?.Invoke(this, EventArgs.Empty); } catch { }
+        }
+
         public SideboardPanel()
         {
             InitializeComponent();
@@ -235,6 +242,7 @@ namespace WindBotAIEditor.Controls
             if (_suppress || _doc == null) return;
             _doc.Enabled = ChkSideEnabled.IsChecked == true;
             ValidateNow();
+            NotifyChanged();
         }
 
         private void OnRuleFieldChanged(object sender, RoutedEventArgs e)
@@ -243,6 +251,7 @@ namespace WindBotAIEditor.Controls
             ApplyEditorToRule(_selected.Rule, rebuildWhen: true);
             _selected.Raise();
             RefreshValidationSoon();
+            NotifyChanged();
         }
 
         private void ApplyEditorToRule(SideboardRule rule, bool rebuildWhen)
@@ -309,6 +318,7 @@ namespace WindBotAIEditor.Controls
                     GridSideSwaps.Items.Refresh();
                     ValidateNow();
                     _selected?.Raise();
+                    NotifyChanged();
                 }
                 catch { }
             }), DispatcherPriority.Background);
@@ -360,6 +370,7 @@ namespace WindBotAIEditor.Controls
             });
             RebuildViews(_doc.Rules.Count - 1);
             ValidateNow();
+            NotifyChanged();
             Status("사이딩 규칙 추가: " + id);
         }
 
@@ -374,6 +385,7 @@ namespace WindBotAIEditor.Controls
             _doc.Rules.Insert(idx + 1, copy);
             RebuildViews(idx + 1);
             ValidateNow();
+            NotifyChanged();
             Status("사이딩 규칙 복제: " + copy.Id);
         }
 
@@ -385,6 +397,7 @@ namespace WindBotAIEditor.Controls
             _doc.Rules.RemoveAt(idx);
             RebuildViews(Math.Min(idx, _doc.Rules.Count - 1));
             ValidateNow();
+            NotifyChanged();
             Status("사이딩 규칙 삭제 (" + _doc.Rules.Count + "개 남음)");
         }
 
@@ -403,6 +416,7 @@ namespace WindBotAIEditor.Controls
             _doc.Rules.Insert(to, item);
             RebuildViews(to);
             ValidateNow();
+            NotifyChanged();
             Status("사이딩 규칙 순서 변경: #" + (to + 1));
         }
 
@@ -416,6 +430,7 @@ namespace WindBotAIEditor.Controls
             GridSideSwaps.ItemsSource = null;
             GridSideSwaps.ItemsSource = rule.Swaps;
             ValidateNow();
+            NotifyChanged();
         }
 
         private void OnRemoveSwap(object sender, RoutedEventArgs e)
@@ -431,6 +446,7 @@ namespace WindBotAIEditor.Controls
             GridSideSwaps.ItemsSource = rule.Swaps;
             ValidateNow();
             _selected.Raise();
+            NotifyChanged();
         }
 
         // ===== 공개 메서드 (검증/저장/테스트) =====

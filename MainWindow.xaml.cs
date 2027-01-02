@@ -200,6 +200,7 @@ namespace WindBotAIEditor
             _suppressDirty = false;
             _isDirty = false;
             UpdateProfilePath();
+            ResetUndoStack();
         }
 
         // ================= 테마 =================
@@ -562,6 +563,7 @@ namespace WindBotAIEditor
                 UpdateRawHookStatus();
                 SyncSideboardContext();
                 ClearDirty();
+                ResetUndoStack();
                 return;
             }
             try
@@ -579,6 +581,7 @@ namespace WindBotAIEditor
                     RuleMigration.Normalize(p);
                     ApplyProfile(p);
                     ClearDirty();
+                    ResetUndoStack();
                 }
                 Status($"규칙 불러옴: {Path.GetFileName(path)} (행동 {_actions.Count} / 금지 {_forbids.Count} / " +
                        $"선공 루트 {RouteSetCount(false)}벌 {RouteStepCount(false)}단계 / 후공 루트 {RouteSetCount(true)}벌 {RouteStepCount(true)}단계)");
@@ -610,6 +613,10 @@ namespace WindBotAIEditor
                          _actions, _choices, _forbids, _triggers, _opps, _routes, _routesSecond
                      })
                 coll.CollectionChanged += OnDirtyCollectionChanged;
+
+            if (SidePanel != null) SidePanel.ProfileChanged += (_, __) => MarkDirty();
+            foreach (var box in new[] { CardFreePlaySetExclude, CardTributeGuardExcept, CardDestructibleImmune, CardEffectImmune, CardNegate, CardDestroy, CardAvoidColumn, CardNoopBlock })
+                if (box != null) box.CardIdCommitted += (_, __) => MarkDirty();
 
             TrackDirty(TxtEngineName);
             TrackDirty(TxtEngineDesc);
@@ -668,102 +675,20 @@ namespace WindBotAIEditor
 
         private void OnDirtyCellEditEnding(object? sender, DataGridCellEditEndingEventArgs e) => MarkDirty();
 
-        /// <summary>편집으로 인한 변경 표시 (HeadlessMode/로딩 중에는 무시되거나 호출부에서 해제)</summary>
+        /// <summary>편집으로 인한 변경 표시 (로딩/Undo 재적용 중에는 무시). 이미 dirty 여도 이후 스냅샷 캡처는 예약한다.</summary>
         public void MarkDirty()
         {
-            if (_suppressDirty || _isDirty) return;
+            if (_suppressDirty || _undoBusy) return;
             _isDirty = true;
             UpdateProfilePath();
+            ScheduleUndoCapture();
         }
 
         private void ClearDirty()
         {
             _isDirty = false;
+            _undoCapturePending = false;
             UpdateProfilePath();
-        }
-
-        /// <summary>덱/프로필 전환·창 닫기 전 "저장/버리기/취소" 확인. HeadlessMode 면 확인 없이 통과.</summary>
-        private bool ConfirmUnsavedBeforeSwitch(string actionLabel)
-        {
-            if (!_isDirty) return true;
-            if (HeadlessMode) return true;
-            var r = MessageBox.Show(
-                "저장하지 않은 규칙 변경 사항이 있습니다." + Environment.NewLine +
-                actionLabel + " 하기 전에 저장할까요?" + Environment.NewLine + Environment.NewLine +
-                "예 = 저장 후 진행 / 아니요 = 저장하지 않고 진행 / 취소 = 작업 취소",
-                "미저장 변경", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
-            if (r == MessageBoxResult.Cancel) return false;
-            if (r == MessageBoxResult.No) return true;
-            try { CommitGrids(); } catch { }
-            if (SaveProfileObject(CurrentProfile(), out var err)) return true;
-            if (!HeadlessMode) MessageBox.Show("저장 실패: " + err, "규칙 저장", MessageBoxButton.OK, MessageBoxImage.Error);
-            return false;
-        }
-
-        /// <summary>프로필을 .tmp → 기존 파일 .bak-시각(최근 10개) → 원자적 교체로 저장한다.</summary>
-        private bool SaveProfileObject(AiProfile p, out string error)
-        {
-            error = "";
-            try
-            {
-                var path = ProfilePath;
-                if (string.IsNullOrEmpty(path)) { error = "프로필 경로가 없습니다"; return false; }
-                WriteProfileAtomicWithBackup(path, JsonSerializer.Serialize(p, WindBotProject.JsonOpts));
-                ClearDirty();
-                return true;
-            }
-            catch (Exception ex)
-            {
-                error = ex.Message;
-                return false;
-            }
-        }
-
-        private static void WriteProfileAtomicWithBackup(string path, string json)
-        {
-            var dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, json, ProfileUtf8NoBom);
-            if (File.Exists(path))
-            {
-                var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                var bak = path + ".bak-" + stamp;
-                if (File.Exists(bak)) bak = path + ".bak-" + stamp + "-" + DateTime.Now.Millisecond.ToString("000");
-                File.Copy(path, bak, true);
-                RotateProfileBackups(path, ProfileBackupKeep);
-                try
-                {
-                    File.Replace(tmp, path, null);
-                }
-                catch
-                {
-                    // 일부 파일시스템은 Replace 미지원 — 임시파일 내용으로 교체 후 정리
-                    File.Copy(tmp, path, true);
-                    try { File.Delete(tmp); } catch { }
-                }
-            }
-            else
-            {
-                File.Move(tmp, path);
-            }
-        }
-
-        private static void RotateProfileBackups(string path, int keep)
-        {
-            try
-            {
-                var dir = Path.GetDirectoryName(path);
-                if (string.IsNullOrEmpty(dir)) return;
-                var files = Directory.GetFiles(dir, Path.GetFileName(path) + ".bak-*");
-                if (files.Length <= keep) return;
-                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-                for (var i = 0; i < files.Length - keep; i++)
-                {
-                    try { File.Delete(files[i]); } catch { }
-                }
-            }
-            catch { }
         }
 
         protected override void OnClosing(CancelEventArgs e)
@@ -786,6 +711,22 @@ namespace WindBotAIEditor
             {
                 e.Handled = true;
                 OnSaveShortcut();
+                return;
+            }
+            // R20 항목 3: Ctrl+Z Undo / Ctrl+Y · Ctrl+Shift+Z Redo
+            var mods = Keyboard.Modifiers;
+            bool ctrlZ = e.Key == Key.Z && (mods == ModifierKeys.Control || mods == (ModifierKeys.Control | ModifierKeys.Shift));
+            bool ctrlY = e.Key == Key.Y && mods == ModifierKeys.Control;
+            if (ctrlZ || ctrlY)
+            {
+                if (Keyboard.FocusedElement is TextBox tb && tb.CanUndo)
+                {
+                    base.OnPreviewKeyDown(e);   // 텍스트 상자 자체 Undo 를 먼저 허용
+                    return;
+                }
+                e.Handled = true;
+                if (ctrlY || (mods & ModifierKeys.Shift) != 0) TryRedo();
+                else TryUndo();
                 return;
             }
             base.OnPreviewKeyDown(e);
@@ -2311,6 +2252,7 @@ namespace WindBotAIEditor
                 RuleMigration.Normalize(p);
                 ApplyProfile(p);
                 ClearDirty();
+                ResetUndoStack();
                 UpdateRuleSummary();
                 return true;
             }

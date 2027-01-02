@@ -365,9 +365,12 @@ namespace WindBotAIEditor.Services
                         c.On + " 규칙에 whenCard=" + c.WhenCard + " — 현재 코드젠은 이 콜백에서 whenCard 를 무시합니다. " +
                         "whenCard 를 빼거나 해당 콜백 대신 다른 방법(예: SelectCard)을 사용하세요");
 
-                if (string.Equals(c.On, "SelectOption", StringComparison.Ordinal))
+                bool isSelectOption = string.Equals(c.On, "SelectOption", StringComparison.Ordinal);
+                // R20 항목 9-3(b): SelectYesNo 도 optionDesc(desc) 게이트를 지원한다 (형식 검증만 공유, 누락 경고는 SelectOption 한정).
+                bool isSelectYesNo = string.Equals(c.On, "SelectYesNo", StringComparison.Ordinal);
+                if (isSelectOption || isSelectYesNo)
                 {
-                    if (c.OptionDesc == 0 && c.WhenCard > 0)
+                    if (isSelectOption && c.OptionDesc == 0 && c.WhenCard > 0)
                         Add(r, "warn", "VAL206", "choices", i, rid,
                             "SelectOption 규칙(whenCard=" + c.WhenCard + ")에 optionDesc 가 없습니다 — 옵션 목록이 다를 때 오선택 위험이 있습니다(optionDesc 는 (카드ID<<20)|n)");
                     else if (c.OptionDesc != 0)
@@ -381,31 +384,38 @@ namespace WindBotAIEditor.Services
                             Add(r, "warn", "VAL208", "choices", i, rid,
                                 "optionDesc 상위 카드ID(" + hi + ")가 whenCard(" + c.WhenCard + ")와 다릅니다");
                         // R10 Phase 2 (VAL215): iceygo OnSelectOption 은 NormalizeOptionDesc(ConvertDesc64(raw)) 로 치환된다
+                        // R20: OnSelectYesNo 는 ConvertDesc64(raw) 그대로 비교(NormalizeOptionDesc 금지) → info 문구는 SelectOption 한정.
                         if (c.OptionDesc > 0)
                         {
-                            var conv = IceygoDesc.ConvertDesc64(c.OptionDesc);
-                            var norm = IceygoDesc.NormalizeOptionDesc(conv);
-                            if (norm != conv)
-                                Add(r, "info", "VAL215", "choices", i, rid,
-                                    "optionDesc " + c.OptionDesc + " → ConvertDesc64=" + conv + " → NormalizeOptionDesc=" + norm +
-                                    " — iceygo(--target iceygo)는 이 치환된 값으로 옵션을 비교합니다(legacy 는 raw64 그대로)");
+                            if (isSelectOption)
+                            {
+                                var conv = IceygoDesc.ConvertDesc64(c.OptionDesc);
+                                var norm = IceygoDesc.NormalizeOptionDesc(conv);
+                                if (norm != conv)
+                                    Add(r, "info", "VAL215", "choices", i, rid,
+                                        "optionDesc " + c.OptionDesc + " → ConvertDesc64=" + conv + " → NormalizeOptionDesc=" + norm +
+                                        " — iceygo(--target iceygo)는 이 치환된 값으로 옵션을 비교합니다(legacy 는 raw64 그대로)");
+                            }
                             CheckDescConversion(r, "choices", i, rid, c.OptionDesc, "optionDesc");
                         }
                     }
 
-                    // 동일 SelectOption 규칙 중복 (조건이 둘 다 비어 있을 때만 확실한 중복으로 본다)
-                    for (var j = 0; j < i; j++)
+                    if (isSelectOption)
                     {
-                        var b = choices[j];
-                        if (b == null || !string.Equals(b.On, "SelectOption", StringComparison.Ordinal)) continue;
-                        if (ConditionsCount(b.Conditions) > 0 || ConditionsCount(c.Conditions) > 0) continue;
-                        if (b.WhenCard == c.WhenCard && b.WhenHint == c.WhenHint && b.OptionDesc == c.OptionDesc &&
-                            b.OptionIndex == c.OptionIndex && b.WhenMax == c.WhenMax && b.Pick == c.Pick && b.YesNo == c.YesNo)
+                        // 동일 SelectOption 규칙 중복 (조건이 둘 다 비어 있을 때만 확실한 중복으로 본다)
+                        for (var j = 0; j < i; j++)
                         {
-                            Add(r, "warn", "VAL209", "choices", i, rid,
-                                "동일한 SelectOption 규칙이 #" + j + " 와 중복되었습니다 (whenCard=" + c.WhenCard + " optionDesc=" + c.OptionDesc +
-                                " optionIndex=" + c.OptionIndex + ")");
-                            break;
+                            var b = choices[j];
+                            if (b == null || !string.Equals(b.On, "SelectOption", StringComparison.Ordinal)) continue;
+                            if (ConditionsCount(b.Conditions) > 0 || ConditionsCount(c.Conditions) > 0) continue;
+                            if (b.WhenCard == c.WhenCard && b.WhenHint == c.WhenHint && b.OptionDesc == c.OptionDesc &&
+                                b.OptionIndex == c.OptionIndex && b.WhenMax == c.WhenMax && b.Pick == c.Pick && b.YesNo == c.YesNo)
+                            {
+                                Add(r, "warn", "VAL209", "choices", i, rid,
+                                    "동일한 SelectOption 규칙이 #" + j + " 와 중복되었습니다 (whenCard=" + c.WhenCard + " optionDesc=" + c.OptionDesc +
+                                    " optionIndex=" + c.OptionIndex + ")");
+                                break;
+                            }
                         }
                     }
                 }

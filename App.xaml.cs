@@ -31,12 +31,12 @@ public partial class App : Application
                 case "-h":
                 case "/?":
                 case "/help":
-                    PrintHelp();
+                    Cli.HelpCli.PrintHelp();
                     Shutdown(0);
                     return;
                 case "--version":
                 case "-v":
-                    PrintVersion();
+                    Cli.HelpCli.PrintVersion();
                     Shutdown(0);
                     return;
 
@@ -48,7 +48,13 @@ public partial class App : Application
 
                 // 소스만 생성: --gen <profile.json> <out.cs> [<windbotFolder>]
                 case "--gen":
-                    code = RunGenSource(a);
+                    code = Cli.GenCli.RunGenSource(a);
+                    Shutdown(code);
+                    return;
+
+                // R20 항목 11: 코드젠 골든 0-diff 검증: --gen-diff <rules.json> [--golden <golden.cs>] [--baseline-dir <dir>] [--target legacy|iceygo|both] [--cdb-root <path>] [--json]
+                case "--gen-diff":
+                    code = Cli.GenDiffCli.Run(a);
                     Shutdown(code);
                     return;
 
@@ -180,7 +186,7 @@ public partial class App : Application
     /// R10 Phase 2: 공용 듀얼 타깃 인자 파서 — `--target legacy|iceygo`, `--iceygo-exe <path>`, `--out-dir <dir>`.
     /// 처리했으면 true (i 를 소비). 알 수 없는 --target 값은 ArgumentException.
     /// </summary>
-    private static bool TryParseTargetFlag(string[] args, ref int i, ref BuildTarget target, ref string? iceygoExe, ref string? outDir)
+    internal static bool TryParseTargetFlag(string[] args, ref int i, ref BuildTarget target, ref string? iceygoExe, ref string? outDir)
     {
         var a = args[i];
         if (string.Equals(a, "--target", StringComparison.OrdinalIgnoreCase))
@@ -207,87 +213,11 @@ public partial class App : Application
     }
 
     /// <summary>CLI 사용법 오류 — stderr 안내 + exit 2.</summary>
-    private static int UsageError(string usage)
+    internal static int UsageError(string usage)
     {
         Console.Error.WriteLine("사용법 오류. 예: WindBotAIEditor.exe " + usage);
         Console.Error.WriteLine("전체 도움말: WindBotAIEditor.exe --help");
         return 2;
-    }
-
-    /// <summary>앱 버전 (csproj &lt;Version&gt;) — InformationalVersion 우선.</summary>
-    private static string AppVersion()
-    {
-        try
-        {
-            var asm = typeof(App).Assembly;
-            var info = asm.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
-                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault();
-            if (info != null && !string.IsNullOrWhiteSpace(info.InformationalVersion))
-                return info.InformationalVersion.Split('+')[0].Trim();
-            var v = asm.GetName().Version;
-            return v == null ? "0.0.0" : v.Major + "." + v.Minor + "." + v.Build;
-        }
-        catch { return "0.0.0"; }
-    }
-
-    private static void PrintVersion()
-    {
-        var version = AppVersion();
-        var schema = new AiProfile().SchemaVersion;
-        Console.WriteLine("WindBotAIEditor " + version + " (rules schema v" + schema + ")");
-        Console.WriteLine("version=" + version + " schema=" + schema + " schemaVersion=" + schema);
-    }
-
-    private static void PrintHelp()
-    {
-        var version = AppVersion();
-        var schema = new AiProfile().SchemaVersion;
-        Console.WriteLine("WindBotAIEditor " + version + " — WindBot AI 규칙 편집·코드 생성·빌드 CLI (schema v" + schema + ")");
-        Console.WriteLine();
-        Console.WriteLine("사용법: WindBotAIEditor.exe <명령> [옵션]   (인자 없이 실행하면 GUI 창)");
-        Console.WriteLine();
-        Console.WriteLine("[파이프라인 · 검증]");
-        Console.WriteLine("  --analyze-deck <ydk> [<edoproDir>] [--out <json>] [--cdb-root <폴더|cdb>]");
-        Console.WriteLine("      .ydk 정적 분석: cdb 메타(이름·타입·레벨·ATK/DEF·Setcode·str1~16·별칭) +");
-        Console.WriteLine("      c<ID>.lua 사실(optionDesc 후보, HINTMSG/SelectUnselectGroup, 파괴내성, 무제물소환, SetCountLimit, EVENT_TO_GRAVE)");
-        Console.WriteLine("  --validate <rules.json> [--json] [--strict]");
-        Console.WriteLine("      rules.json 논리 검증 (whenMax>1 SelectUnselect, 규칙 가림, themeCode=0, optionDesc 누락/중복, 빈 규칙/스키마)");
-        Console.WriteLine("  --check <rules.json> [<EDOPro폴더>] [--cdb-root <폴더|cdb>] [--allow-android-unsafe]");
-        Console.WriteLine("      생성 코드를 csc(C#5)로 컴파일 검증 + Android 금지 API 스캔 (파일 쓰기 없음)");
-        Console.WriteLine("  --build <profile.json> [<windbotFolder>] [--cdb-root <폴더|cdb>] [--skip-preverify] [--allow-android-unsafe]");
-        Console.WriteLine("      생성 + 사전검증(C#5/Android) + Executors/<엔진>.dll 빌드 + 빌드 스탬프");
-        Console.WriteLine("  --gen <profile.json> <out.cs> [<windbotFolder>]");
-        Console.WriteLine("      C# 소스만 생성 (컴파일 없음)");
-        Console.WriteLine("  --deploy-nas <rules.json> [--dry-run] [--apply] [--windbot <폴더>] [--key <ssh키>]");
-        Console.WriteLine("      로컬 DLL/덱 SHA-256·MD5 계산 + NAS 백업/scp -O 업로드/해시 비교");
-        Console.WriteLine("      (기본은 dry-run — 실제 업로드는 --apply 명시. 실행 중 프로세스 종료 안 함)");
-        Console.WriteLine();
-        Console.WriteLine("[진단 · 도구]");
-        Console.WriteLine("  --uicheck [<rules.json>] [--only <필터>]    HeadlessMode 로 XAML/규칙 UI 자기검사 (예: --only B-21)");
-        Console.WriteLine("  --replay <파일.yrpX> [내쪽 0|1] [EDOPro폴더] 리플레이 파싱 + ⑤ 루트 추출");
-        Console.WriteLine("  --routetest <rules.json> [<out.json>]       루트 JSON 왕복 검사 (기본 출력 D:\\rea-out\\_probe)");
-        Console.WriteLine("  --prerelease <EDOPro폴더|rules.json|*.ydk> [--convert] [--edopro <폴더>] [--deck <ydk>] [--limit N]");
-        Console.WriteLine("  --effectdesc <카드ID> [EDOPro폴더]          카드 효과번호/설명 문자열(strN)");
-        Console.WriteLine("  --scaffold <executor.cs> [out.json] [전역CardId소스]  실행기 .cs → rules.json 스캐폴드");
-        Console.WriteLine("  --dbinfo <cards.cdb> | --dbscan <windbotFolder>");
-        Console.WriteLine("  --decktest                                  덱 저장/재읽기 왕복 검사 (임시 폴더 · 라이브 Decks 미오염)");
-        Console.WriteLine("  --export <봇이름> <out.zip> [<windbotFolder>] [--target legacy|iceygo]  배포용 봇 ZIP (iceygo = 포터블 런타임 패키지)");
-        Console.WriteLine("  --runtime-check [--iceygo-exe <path>] [--json]  포터블 iceygo 런타임 자가 점검 (exit 0 정상 / 1 불일치·경고)");
-        Console.WriteLine("  --bundle-verify <dist폴더|zip> [--json]         dist 번들 필수·금지 파일 + manifest MD5 검증");
-        Console.WriteLine("  --rebuild-runtime-manifest <runtimeDir>         런타임 폴더 전체 파일로 manifest.json 재생성 (_src\\*.rules.json 허용)");
-        Console.WriteLine("  --roundtrip <rules.json> <out.json>            GUI 로드→저장 파이프라인 무손실 왕복 검증 (출력은 별도 경로)");
-        Console.WriteLine("  --shot <폴더|파일.png> [--size 1560x1000] [--profile x.json]  화면 PNG 저장");
-        Console.WriteLine();
-        Console.WriteLine("[공통]");
-        Console.WriteLine("  --target legacy|iceygo   빌드 대상 런타임 (기본 legacy) — --gen/--check/--build/--validate/--export");
-        Console.WriteLine("  --iceygo-exe <path>      --target iceygo 의 WindBot.exe 직접 참조 경로 (또는 WINDBOT_ICEYGO_EXE)");
-        Console.WriteLine("  --out-dir <dir>          출력 디렉토리 (iceygo 기본: <iceygo exe 폴더>\\Executors · legacy 도 격리 빌드에 사용 가능)");
-        Console.WriteLine("  --cdb-root <폴더|cdb>    읽기 전용 CDB 경로 우선순위 최상위 (--check/--build/--gen/--analyze-deck)");
-        Console.WriteLine("  --json                   --runtime-check / --bundle-verify 출력을 JSON 으로");
-        Console.WriteLine("  --help, -h       이 도움말");
-        Console.WriteLine("  --version, -v    앱 버전/스키마 버전");
-        Console.WriteLine();
-        Console.WriteLine("종료 코드: 0 성공 · 1 검증 실패 · 2 사용법/인자 오류 · 3 컴파일/생성 실패 · 4 Android 금지 API · 5 JSON 형식 오류(ProfileJsonGuard)");
     }
 
     /// <summary>
@@ -373,7 +303,10 @@ public partial class App : Application
                 ("runtimeTarget R16", mw => mw.VerifyRuntimeTargetUi()),
                 ("autoImmunity R16", mw => mw.VerifyAutoImmunityUi()),
                 // R17 신규 1종 (기존 40 + 신규 1 = 41)
-                ("profilePicker R17", mw => mw.VerifyProfilePickerUi())
+                ("profilePicker R17", mw => mw.VerifyProfilePickerUi()),
+                // R20 신규 2종 (기존 41 + 신규 2 = 43) — 항목 3 Undo/Redo · 항목 9/5 DSL
+                ("undoRedo R20", mw => mw.VerifyUndoRedoUi()),
+                ("editorDsl R20", mw => mw.VerifyEditorDslR20Ui())
             };
 
             var selected = string.IsNullOrWhiteSpace(only)
@@ -424,6 +357,7 @@ public partial class App : Application
                               " (1100x700) ruleTabsH=" + Math.Round(w.RuleTabsHeight));
             Console.WriteLine("r16 " + w.R16Metrics);
             Console.WriteLine("r17 " + w.R17Metrics);
+            Console.WriteLine("r20 " + w.R20Metrics);
             Console.WriteLine("routeListH=" + Math.Round(w.RouteListHeight) + " stepsH=" + Math.Round(w.StepsHeight) +
                               " (1100x700) / routeListH=" + Math.Round(w.RouteListHeightDefault) +
                               " stepsH=" + Math.Round(w.StepsHeightDefault) + " (1560x1000)");
@@ -706,7 +640,7 @@ public partial class App : Application
     }
 
     /// <summary>CDB 0개 경고 — 같은 이름 카드 별칭(sameNameAliases)이 조용히 축소되는 것을 막기 위해 명시적으로 경고한다.</summary>
-    private static void WarnIfNoCdb(int cdbCount)
+    internal static void WarnIfNoCdb(int cdbCount)
     {
         if (cdbCount > 0) return;
         Console.WriteLine("WARN CDB 0개 — cards.cdb 를 찾지 못했습니다. 같은 이름 카드 별칭(sameNameAliases)이 자기 자신만으로 축소됩니다. --cdb-root <cdb폴더|파일> 로 지정하세요.");
@@ -1167,63 +1101,14 @@ public partial class App : Application
         }
     }
 
-    private static int RunGenSource(string[] args)
-    {
-        try
-        {
-            var target = BuildTarget.Legacy;
-            string? iceygoExe = null, outDir = null, cdbRootArg = null;
-            var pos = new List<string>();
-            for (var i = 1; i < args.Length; i++)
-            {
-                if (string.Equals(args[i], "--cdb-root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { cdbRootArg = args[++i]; continue; }
-                if (TryParseTargetFlag(args, ref i, ref target, ref iceygoExe, ref outDir)) continue;
-                if (args[i].StartsWith("--", StringComparison.Ordinal))
-                {
-                    Console.Error.WriteLine("알 수 없는 --gen 옵션: " + args[i]);
-                    return 2;
-                }
-                pos.Add(args[i]);
-            }
-            if (pos.Count < 2) return UsageError("--gen <profile.json> <out.cs> [<windbotFolder>] [--target legacy|iceygo] [--cdb-root <폴더|cdb>]");
-            var profilePath = Path.GetFullPath(pos[0]);
-            var outPath = Path.GetFullPath(pos[1]);
-            if (!File.Exists(profilePath)) { Console.Error.WriteLine("파일 없음: " + profilePath); return 2; }
-            // P1-2: ProfileLoader — 형식 검사 + 역직렬화 + 정규화 통합
-            if (!ProfileLoader.Read(profilePath, out var profile, out var guardErr) || profile == null)
-            {
-                Console.Error.WriteLine("RULES FORMAT ERROR: " + guardErr + " (" + profilePath + ")");
-                return 5;
-            }
-            // B-12: --gen 도 별칭을 해석한다 (EDOPro 경로는 3번째 인자 → 없으면 저장된 설정/번들 CDB)
-            var cdb = EnsureCardDatabase(pos.Count >= 3 ? Path.GetFullPath(pos[2]) : null, cdbRootArg);
-            WarnIfNoCdb(cdb);
-            var src = RuleCodeGen.Generate(profile, target);
-            foreach (var w in RuleCodeGen.Warnings) Console.WriteLine("WARN " + w);
-            Console.WriteLine("CDB " + cdb + " aliases=" + CardDatabase.Instance.AliasGroupCount +
-                              (LastCdbSource != null ? " source=" + LastCdbSource.Label : ""));
-            if (target == BuildTarget.Iceygo) Console.WriteLine("target=iceygo");
-            var dir = Path.GetDirectoryName(outPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(outPath, src, new System.Text.UTF8Encoding(false));
-            Console.WriteLine("OK " + outPath);
-            return 0;
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine("ERROR " + ex.Message);
-            return 3;
-        }
-    }
-
     /// <summary>
     /// 헤드리스 코드젠이 같은 이름 카드 별칭(B-12)을 해석할 수 있도록 카드 DB 를 연다 (읽기 전용).
     /// 이미 열려 있으면 그대로 쓴다. 반환값 = 열린 cdb 수 (0 = 못 열었음 → 별칭은 자기 자신만).
     /// </summary>
     /// <summary>마지막으로 해석한 CDB 출처 (진단용 — run/gen 출력에 사용).</summary>
-    private static RuntimeLocator.CdbSource? LastCdbSource { get; set; }
+    internal static RuntimeLocator.CdbSource? LastCdbSource { get; set; }
 
-    private static int EnsureCardDatabase(string? windBotRoot, string? cdbRoot = null)
+    internal static int EnsureCardDatabase(string? windBotRoot, string? cdbRoot = null)
     {
         if (CardDatabase.Instance.IsOpen) return CardDatabase.Instance.Paths.Count;
         try

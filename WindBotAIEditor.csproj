@@ -7,11 +7,20 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.17.0</Version>
-    <AssemblyVersion>1.17.0.0</AssemblyVersion>
-    <FileVersion>1.17.0.0</FileVersion>
+    <Version>1.18.0</Version>
+    <AssemblyVersion>1.18.0.0</AssemblyVersion>
+    <FileVersion>1.18.0.0</FileVersion>
     <Product>WindBot AI Editor</Product>
+    <!-- R20 항목 11: xUnit 테스트 프로젝트(tests\\)는 앱 컴파일·게시 대상에서 제외 -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests\**</DefaultItemExcludes>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="tests\**" />
+    <None Remove="tests\**" />
+    <Content Remove="tests\**" />
+    <EmbeddedResource Remove="tests\**" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
@@ -22,6 +31,8 @@
 
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
+    <!-- R20 항목 11: xUnit 테스트에서 internal CLI(GenDiffCli 등) 검증 허용 -->
+    <InternalsVisibleTo Include="WindBotAIEditor.Tests" />
   </ItemGroup>
 
   <ItemGroup>
